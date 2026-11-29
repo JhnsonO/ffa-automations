@@ -1,7 +1,6 @@
 """One-off: split one GoPro Cloud recording into two sessions and upload both
 (unlisted, same as the normal uploader). Stream copy, no re-encode."""
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -17,18 +16,13 @@ LABELS = os.environ["SPLIT_LABELS"].split(",")  # session time per part
 PARTS = [int(p) for p in os.environ.get("SPLIT_PARTS", "1,2").split(",")]
 
 
-def ffmpeg_cut(url, start, length, dest):
-    cmd = ["ffmpeg", "-nostdin", "-y", "-loglevel", "error",
-           "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "30",
-           "-ss", str(start), "-i", url]
+def ffmpeg_cut(src, start, length, dest):
+    cmd = ["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-ss", str(start), "-i", str(src)]
     if length:
         cmd += ["-t", str(length)]
     cmd += ["-map", "0:v:0", "-map", "0:a:0", "-c", "copy",
             "-avoid_negative_ts", "make_zero", str(dest)]
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    if r.returncode:
-        # public repo: never log the signed download URL
-        sys.exit("ffmpeg failed: " + re.sub(r"https?://\S+", "<url>", r.stderr)[-2000:])
+    subprocess.run(cmd, check=True)
 
 
 def duration(path):
@@ -51,16 +45,29 @@ def main():
     print(f"source {size / 1e9:.1f} GB, free disk {free / 1e9:.1f} GB", flush=True)
     yt = u.get_youtube_service()
 
+    # Download the whole recording first (same function as the normal uploader).
+    # Cutting straight from the URL was too slow and came out truncated.
+    url = u.get_concat_download_url(session, item["id"], expected_size=size)
+    if not url:
+        sys.exit("no download URL")
+    src = u.DOWNLOAD_DIR / FILENAME
+    if not u.download_video(url, src):
+        sys.exit("download failed")
+    if size and src.stat().st_size < 0.9 * size:
+        sys.exit("downloaded file is smaller than GoPro reports")
+    total = duration(src)
+    print(f"full recording: {total / 60:.1f} min", flush=True)
+    if total < SPLIT_S + 600:
+        sys.exit("recording too short to split here")
+
     for part in PARTS:
-        url = u.get_concat_download_url(session, item["id"], expected_size=size)
-        if not url:
-            sys.exit("no download URL")
         dest = u.DOWNLOAD_DIR / f"{Path(FILENAME).stem}_part{part}.mp4"
         start = 0 if part == 1 else SPLIT_S
-        ffmpeg_cut(url, start, SPLIT_S if part == 1 else None, dest)
+        ffmpeg_cut(src, start, SPLIT_S if part == 1 else None, dest)
         secs = duration(dest)
+        expected = SPLIT_S if part == 1 else total - SPLIT_S
         print(f"part {part}: {secs / 60:.1f} min, {dest.stat().st_size / 1e9:.1f} GB", flush=True)
-        if secs < 600 or (part == 1 and abs(secs - SPLIT_S) > 30):
+        if abs(secs - expected) > 30:
             sys.exit("unexpected part length, not uploading")
         stamp = u.datetime_to_gopro_z(effective + timedelta(seconds=start))
         title = f"{u.make_title(FILENAME, stamp)} | {LABELS[part - 1]}"
