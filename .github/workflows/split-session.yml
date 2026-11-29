@@ -1,0 +1,46 @@
+name: One-off - split double session
+
+on:
+  push:
+    branches: [ops/split-friday-gx010548]
+    paths: [.github/workflows/split-session.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  split:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install requests google-auth google-auth-oauthlib google-api-python-client boto3
+      - name: Install ffmpeg and free disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          df -h .
+      - name: Write YouTube credentials
+        run: echo '${{ secrets.YOUTUBE_CREDENTIALS }}' > youtube_credentials.json
+      - name: Write YouTube token
+        run: echo '${{ secrets.YOUTUBE_TOKEN }}' > youtube_token.json
+      - name: Write GoPro cookies from secret
+        env:
+          GOPRO_COOKIES: ${{ secrets.GOPRO_COOKIES }}
+        run: printf '%s' "$GOPRO_COOKIES" > gopro_cookies.json
+      - name: Split and upload
+        env:
+          SPLIT_FILENAME: GX010548.MP4
+          SPLIT_DATE: '2026-11-27'
+          SPLIT_SECONDS: '3480'
+          SPLIT_LABELS: '6pm,7pm'
+          SPLIT_PARTS: '1,2'
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+        run: python3 -u scripts/split_session.py
