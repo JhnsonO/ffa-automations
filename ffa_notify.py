@@ -1,0 +1,45 @@
+"""Tell the FFA Media app a recording is on YouTube, the moment it is uploaded.
+
+Uploads go up unlisted. This lets the app take the video straight away, so
+Mercy can start clipping before it is public (the app publishes it later).
+Without this the app only finds a video once it is public.
+
+Needs FFA_MEDIA_URL (e.g. https://app.officialffa.co.uk) and FFA_INGEST_KEY
+(the same value as the app's FFA_INGEST_KEY). Best effort: never raises, and
+does nothing when either is missing.
+"""
+
+import json
+import logging
+import os
+import urllib.error
+import urllib.request
+
+log = logging.getLogger("ffa_notify")
+
+
+def notify_uploaded(youtube_id, title="", privacy="unlisted"):
+    base = (os.environ.get("FFA_MEDIA_URL") or "").rstrip("/")
+    key = os.environ.get("FFA_INGEST_KEY") or ""
+    if not (base and key and youtube_id):
+        log.info("FFA Media: not configured - not telling the app")
+        return False
+    body = json.dumps({"youtube_id": youtube_id, "title": (title or "")[:200], "privacy": privacy})
+    req = urllib.request.Request(
+        f"{base}/api/youtube/uploaded",
+        data=body.encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json", "X-FFA-Ingest-Key": key},
+    )
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                log.info(f"FFA Media told about {youtube_id}: {resp.read()[:200]!r}")
+                return True
+        except urllib.error.HTTPError as e:
+            log.warning(f"FFA Media refused {youtube_id}: HTTP {e.code}")
+            if e.code < 500:
+                return False
+        except Exception as e:  # noqa: BLE001
+            log.warning(f"FFA Media unreachable for {youtube_id} (try {attempt + 1}/3): {e}")
+    return False

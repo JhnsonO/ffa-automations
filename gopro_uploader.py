@@ -5,6 +5,8 @@ import hashlib
 import json
 import logging
 import os
+
+from ffa_notify import notify_uploaded
 import re
 import sqlite3
 import sys
@@ -975,6 +977,7 @@ def upload_item(con, yt, session, item, camera_label="", force=False):
     if yt_id:
         mark_uploaded(con, media_id, filename, upload_date, yt_id)
         upload_source_to_r2(yt_id, dest)
+        notify_uploaded(yt_id, make_title(filename, upload_date, camera_label))
         upload_source_to_drive(get_drive_service(), dest)
         dest.unlink(missing_ok=True)
         log.info(f"Done: {filename} Camera {camera_label or '-'} -> https://youtu.be/{yt_id}")
@@ -1006,6 +1009,7 @@ def run_direct_upload(con):
     yt_id = upload_to_youtube(yt, dest, make_title(filename, captured_at, "Manual"), description, gopro_filename=filename)
     if yt_id:
         mark_uploaded(con, media_id, filename, captured_at, yt_id)
+        notify_uploaded(yt_id, make_title(filename, captured_at, "Manual"))
         dest.unlink(missing_ok=True)
         log.info(f"Manual upload done: {filename} -> https://youtu.be/{yt_id}")
     else:
