@@ -93,6 +93,8 @@ jobs:
           ALERT_EMAIL_FROM: ${{ secrets.ALERT_EMAIL_FROM }}
           ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
           ALERT_EMAIL_KEY: ${{ secrets.ALERT_EMAIL_KEY }}
+          FFA_MEDIA_URL: ${{ vars.FFA_MEDIA_URL || 'https://app.officialffa.co.uk' }}
+          FFA_INGEST_KEY: ${{ secrets.FFA_INGEST_KEY }}
         run: python3 scripts/xbotgo_concat.py
 
       - name: Commit xbotgo.db back to repo

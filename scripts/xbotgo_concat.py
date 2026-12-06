@@ -16,6 +16,9 @@ import re
 import sqlite3
 import subprocess
 import sys
+
+sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parent.parent))
+from ffa_notify import notify_uploaded  # noqa: E402
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -424,6 +427,8 @@ def run():
     title       = make_title(group_prefix)
     description = make_description(group_prefix)
     yt_id = upload_to_youtube(yt, output_path, title, description)
+    if yt_id:
+        notify_uploaded(yt_id, title)
 
     if not yt_id:
         log.error("YouTube upload failed")
