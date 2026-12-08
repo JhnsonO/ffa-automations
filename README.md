@@ -18,7 +18,7 @@ There are three independent pipelines, all driven by GitHub Actions:
 
 ```
                  ┌──────────────────────────────────────────────┐
-                 │  gopro-scanner.yml   (hourly, GitHub runner)  │
+                 │  gopro-scanner.yml   (:17/:47 + re-check)     │
                  │  - validates GoPro cookies                    │
                  │  - lists GoPro Cloud media (gopro_uploader.py)│
                  │  - decides which files are "complete"         │
@@ -119,7 +119,7 @@ workflow does the rest.
 
 | Workflow | Trigger | Runner | Purpose |
 |----------|---------|--------|---------|
-| `gopro-scanner.yml` | Hourly + manual | GitHub | Detect complete sessions, queue them, dispatch uploaders |
+| `gopro-scanner.yml` | :17 and :47 hourly + follow-up re-check + manual | Self-hosted if online, else GitHub | Detect complete sessions, queue them, dispatch uploaders. If a file is held back (still processing / size settling) it schedules its own follow-up scan for when the file should be ready, so it no longer waits on GitHub's unreliable cron |
 | `gopro-upload.yml` | Dispatched per video + manual | GitHub | Upload one standard `.MP4` session to YouTube |
 | `gopro360-upload.yml` | Dispatched per `.360` + manual | GitHub + Vast.ai | Stitch + upload one `.360` session |
 | `cookie-refresh.yml` | Daily 03:00 + on cookie failure | **Self-hosted VM** | Playwright login, refresh `GOPRO_COOKIES` secret |
@@ -208,7 +208,7 @@ workflow does the rest.
 6. **Vast.ai:** create an account + API key → `VASTAI_API_KEY` (only needed for `.360`).
 7. **Register a self-hosted runner** (labelled `self-hosted`) on a small VM with
    Chrome/Playwright for the cookie-refresh, sheet-sync and clip-extractor jobs.
-8. Enable Actions. The scanner runs hourly and the whole thing self-drives.
+8. Enable Actions. The scanner runs twice an hour (plus targeted re-checks) and the whole thing self-drives.
 
 ---
 
