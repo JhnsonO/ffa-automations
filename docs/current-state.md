@@ -10,7 +10,7 @@ This repo contains FFA uploader/relay automation plus OEV experiment infrastruct
 | --- | --- | --- |
 | Implemented and unit-tested | Camera-neutral YouTube title/description | Main commit a85d003, 15 October; 9 metadata tests recorded passing |
 | Reviewed output; partial acceptance | Two 14 October uploads reviewed on 15 October | Titles, intro, booking/shop links, hashtags and media ID confirmed; Monday League paragraph/link missing, exact producing version unverified |
-| Merged 8 Dec (PR #80); Railway token pending | GoPro scanner: Railway `gopro-scan-timer` starts it every 15 min (primary), GitHub cron :17/:47 is backup, and held-back files get a follow-up re-check. Replaces GitHub's dropped hourly cron (median real gap was 7.7h) | See 8 Dec entry in ai-project-state.md |
+| Live 8 Dec (PR #80 + Railway timer verified 13:24Z); recheck pickup still to be observed | GoPro scanner: Railway `gopro-scan-timer` starts it every 15 min (primary), GitHub cron :17/:47 is backup, and held-back files get a follow-up re-check. Replaces GitHub's dropped hourly cron (median real gap was 7.7h) | See 8 Dec entry in ai-project-state.md |
 | Open | GoPro refresh succeeds without resuming original upload | [#53](https://github.com/JhnsonO/ffa-automations/issues/53) |
 | Needs revalidation | Relay scheduling gaps and runner separation | Older 24 August entries are proposals/diagnoses, not current proof of runtime failure |
 | Parked | Credential review or rotation | Johnson explicitly deferred key work on 21 October |
