@@ -2,7 +2,10 @@ name: GoPro Cloud Scanner
 
 on:
   schedule:
-    - cron: '0 * * * *'   # every hour
+    # GitHub drops many top-of-the-hour scheduled runs (median real gap was
+    # ~7.7h on '0 * * * *'), so run off-peak twice an hour. Files seen while
+    # still processing also get a targeted re-check (see recheck job below).
+    - cron: '17,47 * * * *'
   workflow_dispatch:
     inputs:
       days:
@@ -25,10 +28,6 @@ env:
 
 permissions:
   contents: write
-
-concurrency:
-  group: gopro-scanner
-  cancel-in-progress: false
 
 jobs:
   check-runner:
@@ -76,6 +75,13 @@ jobs:
     needs: check-runner
     runs-on: ${{ needs.check-runner.outputs.runner }}
     timeout-minutes: 30
+    # Concurrency lives on the scan job (not the workflow) so a sleeping
+    # recheck job never blocks the next scheduled scan.
+    concurrency:
+      group: gopro-scanner
+      cancel-in-progress: false
+    outputs:
+      recheck_minutes: ${{ steps.scan.outputs.recheck_minutes }}
 
     steps:
       - name: Checkout
@@ -187,6 +193,10 @@ jobs:
           seen_media_ids = set()
           new_items = []
           tracker_changed = False
+          # Minutes until each held-back file should be ready. Drives the
+          # follow-up scan so a file is never left waiting on GitHub's cron.
+          wait_minutes = []
+          PROCESSING_PREFIX = "GoPro file still processing"
 
           for item in media_items:
               media_id = item.get("id", "")
@@ -200,6 +210,15 @@ jobs:
               reasons, summary = u.describe_media_filter(con, item)
               if reasons:
                   print(f"SKIP: {summary} — {'; '.join(reasons)}")
+                  # Only "still processing" clears on its own soon; recheck
+                  # once GoPro's 30-min settle window has passed.
+                  if all(r.startswith(PROCESSING_PREFIX) for r in reasons):
+                      try:
+                          upd = datetime.fromisoformat(item.get("updated_at", "").replace("Z", "+00:00"))
+                          age_min = (now - upd).total_seconds() / 60
+                          wait_minutes.append(max(0.0, 30 - age_min) + 3)
+                      except Exception:
+                          wait_minutes.append(33)
                   if media_id in tracker:
                       del tracker[media_id]
                       tracker_changed = True
@@ -241,6 +260,7 @@ jobs:
               prev = tracker.get(media_id)
               if prev is None:
                   print(f"TRACKING: {filename} | {file_size/1e9:.2f} GB | first seen, waiting for stability")
+                  wait_minutes.append(STABLE_WAIT_SECONDS / 60 + 3)
                   tracker[media_id] = {
                       "filename": filename,
                       "file_size": file_size,
@@ -252,6 +272,7 @@ jobs:
 
               if prev["file_size"] != file_size:
                   print(f"TRACKING: {filename} | size changed {prev['file_size']/1e9:.2f} GB -> {file_size/1e9:.2f} GB, still uploading — resetting timer")
+                  wait_minutes.append(STABLE_WAIT_SECONDS / 60 + 3)
                   tracker[media_id] = {
                       "filename": filename,
                       "file_size": file_size,
@@ -279,6 +300,7 @@ jobs:
               else:
                   remaining = (STABLE_WAIT_SECONDS - elapsed) / 60
                   print(f"TRACKING: {filename} | {file_size/1e9:.2f} GB | stable, waiting {remaining:.0f} more min")
+                  wait_minutes.append(remaining + 3)
 
           # Clean up tracker entries for media no longer seen at all
           for media_id in list(tracker.keys()):
@@ -303,6 +325,13 @@ jobs:
 
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"tracker_changed={'true' if tracker_changed else 'false'}\n")
+
+          if wait_minutes:
+              import math
+              recheck = min(65, max(5, math.ceil(min(wait_minutes))))
+              print(f"{len(wait_minutes)} file(s) held back — follow-up scan in {recheck} min")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write(f"recheck_minutes={recheck}\n")
 
           con.close()
           PY
@@ -469,4 +498,35 @@ jobs:
           print(f"\nTriggered {triggered} upload run(s), skipped {skipped} already-uploaded")
           PY
 
-
+  # ─────────────────────────────────────────────────────────────
+  # Follow-up scan for held-back files (still processing / size
+  # settling). GitHub-hosted, sleeps, then dispatches one scan.
+  # Newer rechecks replace older sleeping ones.
+  # ─────────────────────────────────────────────────────────────
+  recheck:
+    name: Schedule follow-up scan
+    needs: scan
+    if: needs.scan.outputs.recheck_minutes != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    concurrency:
+      group: gopro-scanner-recheck
+      cancel-in-progress: true
+    steps:
+      - name: Wait, then dispatch scanner
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+          REPO: ${{ github.repository }}
+          MINUTES: ${{ needs.scan.outputs.recheck_minutes }}
+        run: |
+          echo "Sleeping ${MINUTES} min before follow-up scan"
+          sleep $(( MINUTES * 60 ))
+          python3 - <<'PY'
+          import os, json, urllib.request
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{os.environ['REPO']}/actions/workflows/gopro-scanner.yml/dispatches",
+              data=json.dumps({"ref": "main", "inputs": {"days": "2"}}).encode(), method="POST",
+              headers={"Authorization": f"token {os.environ['GH_PAT']}", "Content-Type": "application/json"})
+          urllib.request.urlopen(req)
+          print("Follow-up scan dispatched")
+          PY
