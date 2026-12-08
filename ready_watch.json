@@ -374,7 +374,49 @@
      "t": "2026-12-06T01:52:00Z"
     }
    ]
+  },
+  "6b17242dec45d35f81975934": {
+   "created_at": "2026-12-07T21:25:01Z",
+   "filename": "GX010554.MP4",
+   "first_ready_at": "2026-12-08T20:15:04Z",
+   "first_ready_size": 22679867997,
+   "first_seen": "2026-12-08T20:15:04Z",
+   "history": [
+    {
+     "ready_to_view": "ready",
+     "size": 22679867997,
+     "t": "2026-12-08T20:15:04Z"
+    }
+   ]
+  },
+  "6b172e778582f4d942c899f3": {
+   "created_at": "2026-12-07T22:08:55Z",
+   "filename": "GX010555.MP4",
+   "first_ready_at": "2026-12-08T20:15:04Z",
+   "first_ready_size": 20691111464,
+   "first_seen": "2026-12-08T20:15:04Z",
+   "history": [
+    {
+     "ready_to_view": "ready",
+     "size": 20691111464,
+     "t": "2026-12-08T20:15:04Z"
+    }
+   ]
+  },
+  "6b17314643f2898011b1b749": {
+   "created_at": "2026-12-07T22:20:54Z",
+   "filename": "GX010282.MP4",
+   "first_ready_at": "2026-12-08T20:15:04Z",
+   "first_ready_size": 22038990378,
+   "first_seen": "2026-12-08T20:15:04Z",
+   "history": [
+    {
+     "ready_to_view": "ready",
+     "size": 22038990378,
+     "t": "2026-12-08T20:15:04Z"
+    }
+   ]
   }
  },
- "updated": "2026-12-06T01:52:00Z"
+ "updated": "2026-12-08T20:15:04Z"
 }
