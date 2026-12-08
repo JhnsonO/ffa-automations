@@ -119,7 +119,7 @@ workflow does the rest.
 
 | Workflow | Trigger | Runner | Purpose |
 |----------|---------|--------|---------|
-| `gopro-scanner.yml` | :17 and :47 hourly + follow-up re-check + manual | Self-hosted if online, else GitHub | Detect complete sessions, queue them, dispatch uploaders. If a file is held back (still processing / size settling) it schedules its own follow-up scan for when the file should be ready, so it no longer waits on GitHub's unreliable cron |
+| `gopro-scanner.yml` | Railway `gopro-scan-timer` dispatch at :07/:22/:37/:52 (primary clock) + GitHub cron :17/:47 (backup) + follow-up re-check + manual | Self-hosted if online, else GitHub | Detect complete sessions, queue them, dispatch uploaders. If a file is held back (still processing / size settling) it schedules its own follow-up scan for when the file should be ready, so it no longer waits on GitHub's unreliable cron |
 | `gopro-upload.yml` | Dispatched per video + manual | GitHub | Upload one standard `.MP4` session to YouTube |
 | `gopro360-upload.yml` | Dispatched per `.360` + manual | GitHub + Vast.ai | Stitch + upload one `.360` session |
 | `cookie-refresh.yml` | Daily 03:00 + on cookie failure | **Self-hosted VM** | Playwright login, refresh `GOPRO_COOKIES` secret |
@@ -166,6 +166,7 @@ workflow does the rest.
 
 | Secret | Used by | What it is |
 |--------|---------|------------|
+| `GH_TOKEN` (Railway, not GitHub) | Railway `gopro-scan-timer` service (project intuitive-spontaneity) | Fine-grained token, ffa-automations only, Actions read/write. Used only to dispatch `gopro-scanner.yml`. |
 | `GOPRO_COOKIES` | all GoPro workflows | GoPro Cloud session cookies (JSON). Auto-refreshed. |
 | `GOPRO_EMAIL` / `GOPRO_PASSWORD` | cookie-refresh, upload | GoPro login for Playwright refresh |
 | `GH_PAT` | most workflows | PAT (`repo`,`workflow`) for committing state + dispatching runs |
