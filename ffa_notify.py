@@ -12,8 +12,10 @@ does nothing when either is missing.
 import json
 import logging
 import os
+import re
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 log = logging.getLogger("ffa_notify")
 
@@ -43,3 +45,38 @@ def notify_uploaded(youtube_id, title="", privacy="unlisted"):
         except Exception as e:  # noqa: BLE001
             log.warning(f"FFA Media unreachable for {youtube_id} (try {attempt + 1}/3): {e}")
     return False
+
+
+def upload_source_to_r2(yt_id: str, file_path: Path) -> bool:
+    """Best-effort: save the original to R2 at the key ffa-media's worker
+    reads (cache/youtube/<id>/master.mp4) so renders skip YouTube.
+    No-op unless the S3_* env vars are set. Never raises."""
+    endpoint = os.environ.get("S3_ENDPOINT_URL")
+    bucket = os.environ.get("S3_BUCKET")
+    key_id = os.environ.get("S3_ACCESS_KEY_ID") or os.environ.get("AWS_ACCESS_KEY_ID")
+    secret = os.environ.get("S3_SECRET_ACCESS_KEY") or os.environ.get("AWS_SECRET_ACCESS_KEY")
+    if not (endpoint and bucket and key_id and secret and yt_id):
+        log.info("R2: not configured - skipping original upload")
+        return False
+    try:
+        import boto3
+
+        s3 = boto3.client(
+            "s3", endpoint_url=endpoint, aws_access_key_id=key_id,
+            aws_secret_access_key=secret, region_name="auto",
+        )
+        key = f"cache/youtube/{re.sub(r'[^A-Za-z0-9._-]', '_', yt_id)}/master.mp4"
+        try:
+            s3.head_object(Bucket=bucket, Key=key)
+            log.info(f"R2: {key} already present - skipping")
+            return True
+        except Exception:
+            pass
+        log.info(f"Uploading original to R2: {key}")
+        s3.upload_file(str(file_path), bucket, key, ExtraArgs={"ContentType": "video/mp4"})
+        s3.put_object(Bucket=bucket, Key=key.rsplit("/", 1)[0] + "/original.keep", Body=b"")
+        log.info(f"R2 upload complete: {key}")
+        return True
+    except Exception as e:
+        log.warning(f"R2 original upload failed for {file_path.name}: {e}")
+        return False

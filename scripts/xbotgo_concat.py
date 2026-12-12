@@ -18,10 +18,11 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parent.parent))
-from ffa_notify import notify_uploaded  # noqa: E402
+from ffa_notify import notify_uploaded, upload_source_to_r2  # noqa: E402
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -236,42 +237,59 @@ def parse_prefix_dt(group_prefix):
     return None
 
 
+def _day_and_date(group_prefix):
+    """(day name, 'D Mon YYYY', is_monday), worded the same way as the GoPro uploads."""
+    dt = parse_prefix_dt(group_prefix)
+    if not dt:
+        return "", group_prefix, False
+    return dt.strftime("%A"), f"{dt.day} {dt.strftime('%b %Y')}", dt.weekday() == 0
+
+
 def make_title(group_prefix):
-    dt = parse_prefix_dt(group_prefix)
-    if not dt:
-        return f"Session {group_prefix} | FFA Leicester | XbotGo"
-    day_name = dt.strftime("%A")
-    day = dt.day
-    suffix = "th" if 11 <= day <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
-    date_str = f"{day}{suffix} {dt.strftime('%B %Y')}"
-    return f"{day_name} Session | {date_str} | FFA Leicester | XbotGo"
+    day_name, date_str, _ = _day_and_date(group_prefix)
+    when = f"{day_name} {date_str}".strip()
+    # "XbotGo" stays on the end: the app reads it to name the camera.
+    return f"Football Session in Leicester | {when} | FFA Leicester | XbotGo"
 
 
-def make_description(group_prefix):
-    dt = parse_prefix_dt(group_prefix)
-    if not dt:
-        day_name, date_str, is_monday = "Session", group_prefix, False
-    else:
-        day_name = dt.strftime("%A")
-        day = dt.day
-        suffix = "th" if 11 <= day <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
-        date_str = f"{day}{suffix} {dt.strftime('%B %Y')}"
-        is_monday = dt.weekday() == 0
+def recorded_at_tags(clip_names):
+    """Tag lines telling FFA Media when filming started (not when we uploaded).
 
+    XbotGo names clips with the phone's local time: 2026-06-19-18-13-01_<ms>.mp4
+    """
+    starts = []
+    for name in clip_names:
+        m = re.search(r"(\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2})", name)
+        if not m:
+            continue
+        try:
+            local = datetime.strptime(m.group(1), "%Y-%m-%d-%H-%M-%S")
+        except ValueError:
+            continue
+        starts.append(local.replace(tzinfo=ZoneInfo("Europe/London")))
+    if not starts:
+        return ""
+    stamp = min(starts).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return f"\n\nFFA_CAPTURED_AT:{stamp}\nFFA_EFFECTIVE_AT:{stamp}"
+
+
+def make_description(group_prefix, clip_names=()):
+    day_name, date_str, is_monday = _day_and_date(group_prefix)
+    when = f"{day_name} {date_str}".strip()
     monday_section = (
         "\n\nThis is part of the FFA Monday League — our weekly competitive kickabout with individual player standings.\n"
         "Check the league table: https://www.officialffa.co.uk/mnl\n"
     ) if is_monday else ""
+    monday_tag = " #MondayLeague" if is_monday else ""
 
     return (
-        f"FFA Leicester | {day_name} Session | {date_str}\n"
-        f"Filmed with XbotGo Chameleon ball-tracking camera.\n"
-        f"\nCompetitive kickabouts in Leicester, running weekly. All levels welcome.\n"
-        f"{monday_section}"
-        f"\nWant to play? Book your spot:\nhttps://www.officialffa.co.uk\n\n"
-        f"Shop FFA merch: https://www.officialffa.co.uk/store\n\n"
+        f"Watch FFA's community football session in Leicester on {when}.\n\n"
+        f"Want to play with FFA? See upcoming sessions and book your place:\nhttps://www.officialffa.co.uk/book\n\n"
+        f"FFA runs organised community football sessions and tournaments in Leicester. Players of different levels are welcome.\n"
+        f"{monday_section}\nShop FFA merch: https://www.officialffa.co.uk/store\n\n"
         f"Follow us:\nInstagram: https://www.instagram.com/_official_ffa\nTikTok: https://www.tiktok.com/@official_ffa\n\n"
-        f"#FFA #FFALeicester #FootballForAll #Leicester #GrassrootsFootball #5aside #XbotGo"
+        f"#FFA #FFALeicester #FootballForAll #Leicester #GrassrootsFootball #5aside #XbotGo{monday_tag}"
+        f"{recorded_at_tags(clip_names)}"
     )
 
 
@@ -425,9 +443,11 @@ def run():
 
     # Upload to YouTube
     title       = make_title(group_prefix)
-    description = make_description(group_prefix)
+    description = make_description(group_prefix, [clip["name"] for clip in clips])
     yt_id = upload_to_youtube(yt, output_path, title, description)
     if yt_id:
+        # Original to R2 first, so the app can render without fetching from YouTube.
+        upload_source_to_r2(yt_id, output_path)
         notify_uploaded(yt_id, title)
 
     if not yt_id:
