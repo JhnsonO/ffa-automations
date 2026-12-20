@@ -19,7 +19,7 @@ const oauthErr = (res, status, error, desc) => {
 function page(res, status, body) {
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com https://chat.openai.com; frame-ancestors 'none'");
+  res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com https://chat.openai.com https://claude.ai https://claude.com; frame-ancestors 'none'");
   res.setHeader('X-Frame-Options', 'DENY');
   return res.status(status).send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Johnson OS</title>
 <style>body{font:16px system-ui;max-width:420px;margin:12vh auto;padding:0 20px;color:#111}input,button{font:inherit;padding:10px;width:100%;box-sizing:border-box;margin-top:10px}button{background:#111;color:#fff;border:0;border-radius:6px}.e{color:#b00020}</style>${body}`);

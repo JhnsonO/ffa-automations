@@ -15,7 +15,7 @@ const ACTIVE_CLIENT_TTL = 30 * 86400;   // sliding: refreshed on every successfu
 const posInt = (v, d) => (Number(v) > 0 ? Math.floor(Number(v)) : d);
 const clientCap = () => posInt(process.env.OAUTH_CLIENT_CAP, 25);
 const dcrPerHour = () => posInt(process.env.OAUTH_DCR_PER_HOUR, 5);
-const ALLOWED_REDIRECT_HOSTS = ['chatgpt.com', 'chat.openai.com'];
+const ALLOWED_REDIRECT_HOSTS = ['chatgpt.com', 'chat.openai.com', 'claude.ai', 'claude.com'];
 
 function base() {
   const b = process.env.PUBLIC_BASE_URL;
