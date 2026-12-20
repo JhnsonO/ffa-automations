@@ -78,9 +78,14 @@ async function rateLimit(bucket, ip, limit, windowSec) {
 }
 
 function passphraseOk(given) {
-  const expected = process.env.CHECKIN_PASSPHRASE;
-  if (!expected || expected.length < 16 || typeof given !== 'string' || !given) return false;
-  return crypto.timingSafeEqual(crypto.createHash('sha256').update(given).digest(), crypto.createHash('sha256').update(expected).digest());
+  if (typeof given !== 'string' || !given) return false;
+  const h = (v) => crypto.createHash('sha256').update(v).digest();
+  // Either passphrase is accepted: the original (ChatGPT) or an optional second one (Claude).
+  let ok = false;
+  for (const expected of [process.env.CHECKIN_PASSPHRASE, process.env.CHECKIN_PASSPHRASE_CLAUDE]) {
+    if (expected && expected.length >= 16 && crypto.timingSafeEqual(h(given), h(expected))) ok = true;
+  }
+  return ok;
 }
 
 // Index of live clients: sorted set scored by expiry time, so expired entries are pruned on demand.
