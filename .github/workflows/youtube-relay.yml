@@ -36,9 +36,17 @@ env:
   RAILWAY_URL: https://web-production-e9d28.up.railway.app
 
 jobs:
-  relay:
+  # Probes (metadata, fast) and master fetches (can run for an hour) are
+  # separate jobs with their own concurrency groups so a long fetch never
+  # holds up probes, and two fetches never run at once (same file twice).
+  # Needs a second runner slot on the self-hosted box to actually overlap;
+  # with one slot the jobs simply queue as before.
+  probe:
     runs-on: self-hosted
     timeout-minutes: 90
+    concurrency:
+      group: youtube-relay-probe
+      cancel-in-progress: false
     steps:
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -51,8 +59,10 @@ jobs:
           curl -fsSL https://deno.land/install.sh | sh -s -- -y
           echo "$HOME/.deno/bin" >> $GITHUB_PATH
           mkdir -p $HOME/.local/bin
-          curl -sL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o $HOME/.local/bin/yt-dlp
-          chmod a+rx $HOME/.local/bin/yt-dlp
+          curl -sL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o $HOME/.local/bin/yt-dlp.new
+          chmod a+rx $HOME/.local/bin/yt-dlp.new
+          # rename is atomic: a probe/fetch run in the other job keeps its old binary
+          mv -f $HOME/.local/bin/yt-dlp.new $HOME/.local/bin/yt-dlp
           echo "$HOME/.local/bin" >> $GITHUB_PATH
 
       - name: Sync live YouTube cookie profile
@@ -154,6 +164,153 @@ jobs:
               requests.post(f"{base}/api/runner/probe-result", headers=headers, json=result, timeout=30).raise_for_status()
           PY
 
+      - name: One-off recorded_at backfill (manual, opt-in)
+        if: github.event.inputs.run_recorded_at_backfill == 'true'
+        env:
+          RUNNER_API_KEY: ${{ secrets.RUNNER_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, requests, time
+          from datetime import UTC, datetime
+
+          base = os.environ["RAILWAY_URL"]
+          headers = {"X-Runner-Key": os.environ["RUNNER_API_KEY"]}
+          chrome_profile = os.path.expanduser("~/.cache/yt-chrome-sync")
+
+          # Same parsing as the probe step above -- keep the two in sync.
+          def recorded_at_from_info(info: dict) -> str | None:
+              description = info.get("description") or ""
+              match = re.search(r"^FFA_EFFECTIVE_AT:([^\r\n]+)$", description, re.MULTILINE)
+              if match:
+                  raw = match.group(1)
+                  try:
+                      if raw.endswith("Z"):
+                          raw = f"{raw[:-1]}+00:00"
+                      dt = datetime.fromisoformat(raw)
+                      dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+                      return dt.isoformat()
+                  except (ValueError, OverflowError):
+                      pass
+              if info.get("timestamp"):
+                  return datetime.fromtimestamp(info["timestamp"], tz=UTC).isoformat()
+              return None
+
+          pending = requests.get(
+              f"{base}/api/runner/pending-recorded-at-backfill", headers=headers, timeout=30
+          ).json()
+          videos = pending.get("videos", [])
+          print(f"{len(videos)} video(s) to re-check for recorded_at backfill")
+
+          checked = changed = failed = 0
+          consecutive_bot_walls = 0
+          for v in videos:
+              # 126 back-to-back requests tripped YouTube's burst limit
+              # after ~24 (2026-09-01 run: checked=24 changed=23
+              # failed=102, all "confirm you're not a bot" -- on the same
+              # runner IP/cookies that had just fetched full masters fine
+              # moments earlier in this job, so it's rate limiting, not a
+              # broken profile). A flat delay plus backing off harder once
+              # the wall shows up beats hammering it at a fixed pace.
+              time.sleep(3)
+              if consecutive_bot_walls >= 3:
+                  print(f"3 consecutive bot-wall failures, pausing 60s before {v['source_ref']}")
+                  time.sleep(60)
+                  consecutive_bot_walls = 0
+
+              ref = v["source_ref"]
+              result = {"video_id": v["video_id"]}
+              try:
+                  out = subprocess.run(
+                      ["yt-dlp", "--dump-json", "--no-warnings",
+                       "--cookies-from-browser", f"chrome:{chrome_profile}",
+                       "--extractor-args", "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416",
+                       f"https://www.youtube.com/watch?v={ref}"],
+                      capture_output=True, text=True, timeout=60, check=True,
+                  )
+                  info = json.loads(out.stdout.splitlines()[-1])
+                  result["recorded_at"] = recorded_at_from_info(info)
+                  checked += 1
+                  consecutive_bot_walls = 0
+              except Exception as exc:
+                  detail = getattr(exc, "stderr", None) or str(exc)
+                  result["error"] = detail[-500:]
+                  failed += 1
+                  if "not a bot" in detail:
+                      consecutive_bot_walls += 1
+                  print(f"backfill probe failed for {ref}: {detail}")
+
+              resp = requests.post(
+                  f"{base}/api/runner/recorded-at-backfill-result",
+                  headers=headers, json=result, timeout=30,
+              )
+              resp.raise_for_status()
+              if resp.json().get("changed"):
+                  changed += 1
+                  print(f"corrected recorded_at for {ref}")
+
+          print(f"backfill done: checked={checked} changed={changed} failed={failed}")
+          PY
+
+  fetch:
+    needs: probe
+    runs-on: self-hosted
+    timeout-minutes: 90
+    concurrency:
+      group: youtube-relay-fetch
+      cancel-in-progress: false
+    steps:
+      - name: Check out relay code and current uploaded.db
+        # The relay did not check the repo out before. The GoPro-first fetch
+        # needs relay_gopro_refetch.py, gopro_uploader.py, ffa_notify.py and
+        # the *latest* uploaded.db from main (youtube_id -> GoPro media_id),
+        # taken fresh on every run. gopro_cookies.json is deliberately NOT
+        # checked out: the login comes from the GOPRO_COOKIES secret only.
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            relay_gopro_refetch.py
+            gopro_uploader.py
+            ffa_notify.py
+          sparse-checkout-cone-mode: false
+
+      - name: Load latest uploaded.db from main
+        run: |
+          git -c protocol.version=2 fetch --depth 1 https://github.com/${{ github.repository }}.git main
+          git show FETCH_HEAD:uploaded.db > uploaded.db
+          mkdir -p logs
+          ls -l uploaded.db
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install -U boto3 requests bgutil-ytdlp-pot-provider google-auth google-auth-oauthlib google-api-python-client
+          curl -fsSL https://deno.land/install.sh | sh -s -- -y
+          echo "$HOME/.deno/bin" >> $GITHUB_PATH
+          mkdir -p $HOME/.local/bin
+          curl -sL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o $HOME/.local/bin/yt-dlp.new
+          chmod a+rx $HOME/.local/bin/yt-dlp.new
+          # rename is atomic: a probe/fetch run in the other job keeps its old binary
+          mv -f $HOME/.local/bin/yt-dlp.new $HOME/.local/bin/yt-dlp
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
+
+      - name: Sync live YouTube cookie profile
+        run: |
+          SRC=/root/.config/chrome-ffa
+          DST="$HOME/.cache/yt-chrome-sync-fetch"
+          rm -rf "$DST"
+          mkdir -p "$DST/Default"
+          sudo cp "$SRC/Local State" "$DST/Local State"
+          sudo cp "$SRC/Default/Cookies" "$DST/Default/Cookies"
+          sudo cp "$SRC/Default/Cookies-journal" "$DST/Default/Cookies-journal" 2>/dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" "$DST"
+          chmod -R go-rwx "$DST"
+
       - name: Fetch pending YouTube masters
         env:
           RUNNER_API_KEY: ${{ secrets.RUNNER_API_KEY }}
@@ -164,15 +321,18 @@ jobs:
           ALERT_EMAIL_FROM: ${{ secrets.ALERT_EMAIL_FROM }}
           ALERT_EMAIL_PASSWORD: ${{ secrets.ALERT_EMAIL_PASSWORD }}
           ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+          # GoPro login for the GoPro-first fetch. Read straight from the
+          # environment (never written to disk, never the checked-in file).
+          GOPRO_COOKIES: ${{ secrets.GOPRO_COOKIES }}
         run: |
           python3 - <<'PY'
-          import glob, os, shutil, smtplib, subprocess, time, requests, boto3
+          import glob, logging, os, shutil, smtplib, subprocess, time, requests, boto3
           from email.message import EmailMessage
           from botocore.config import Config
 
           base = os.environ["RAILWAY_URL"]
           headers = {"X-Runner-Key": os.environ["RUNNER_API_KEY"]}
-          chrome_profile = os.path.expanduser("~/.cache/yt-chrome-sync")
+          chrome_profile = os.path.expanduser("~/.cache/yt-chrome-sync-fetch")
 
           # Downloads land on the dedicated block volume, not root disk --
           # a stuck/killed yt-dlp run here can no longer take down the
@@ -283,6 +443,16 @@ jobs:
           # probes these are full yt-dlp invocations (still one
           # request-heavy negotiation each, even before the download
           # itself starts), so give them the same spacing/backoff.
+          # GoPro cloud original first (same file that went to YouTube), see
+          # relay_gopro_refetch.py. Any problem -> the unchanged yt-dlp path.
+          logging.basicConfig(level=logging.INFO, format="%(message)s")
+          gopro_fetcher = None
+          try:
+              import relay_gopro_refetch as rgr
+              gopro_fetcher = rgr.GoProRefetcher("uploaded.db", s3, bucket, rgr.RealGoPro())
+          except Exception as exc:
+              print(f"GoPro-first fetch unavailable ({type(exc).__name__}: {exc}); using YouTube only")
+
           consecutive_bot_walls = 0
           for i, f in enumerate(fetches):
               ref, key = f["source_ref"], f["storage_key"]
@@ -294,6 +464,16 @@ jobs:
                   continue
               except Exception:
                   pass
+
+              if gopro_fetcher is not None:
+                  res = gopro_fetcher.fetch(ref, key)
+                  if res.ok:
+                      print(f"fetched {ref} from GoPro -> {key} ({res.bytes / 1e9:.1f} GB, no original.keep)")
+                      clear_failures(ref)
+                      continue
+                  print(f"{ref}: GoPro not used ({res.reason})")
+                  if res.defer:
+                      continue  # out of time budget: next run, no slow yt-dlp now
 
               if i > 0:
                   time.sleep(3)
@@ -332,91 +512,4 @@ jobs:
                       alert(ref, n, detail)
               finally:
                   cleanup_ref(ref)
-          PY
-
-      - name: One-off recorded_at backfill (manual, opt-in)
-        if: github.event.inputs.run_recorded_at_backfill == 'true'
-        env:
-          RUNNER_API_KEY: ${{ secrets.RUNNER_API_KEY }}
-        run: |
-          python3 - <<'PY'
-          import json, os, re, subprocess, requests, time
-          from datetime import UTC, datetime
-
-          base = os.environ["RAILWAY_URL"]
-          headers = {"X-Runner-Key": os.environ["RUNNER_API_KEY"]}
-          chrome_profile = os.path.expanduser("~/.cache/yt-chrome-sync")
-
-          # Same parsing as the probe step above -- keep the two in sync.
-          def recorded_at_from_info(info: dict) -> str | None:
-              description = info.get("description") or ""
-              match = re.search(r"^FFA_EFFECTIVE_AT:([^\r\n]+)$", description, re.MULTILINE)
-              if match:
-                  raw = match.group(1)
-                  try:
-                      if raw.endswith("Z"):
-                          raw = f"{raw[:-1]}+00:00"
-                      dt = datetime.fromisoformat(raw)
-                      dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
-                      return dt.isoformat()
-                  except (ValueError, OverflowError):
-                      pass
-              if info.get("timestamp"):
-                  return datetime.fromtimestamp(info["timestamp"], tz=UTC).isoformat()
-              return None
-
-          pending = requests.get(
-              f"{base}/api/runner/pending-recorded-at-backfill", headers=headers, timeout=30
-          ).json()
-          videos = pending.get("videos", [])
-          print(f"{len(videos)} video(s) to re-check for recorded_at backfill")
-
-          checked = changed = failed = 0
-          consecutive_bot_walls = 0
-          for v in videos:
-              # 126 back-to-back requests tripped YouTube's burst limit
-              # after ~24 (2026-09-01 run: checked=24 changed=23
-              # failed=102, all "confirm you're not a bot" -- on the same
-              # runner IP/cookies that had just fetched full masters fine
-              # moments earlier in this job, so it's rate limiting, not a
-              # broken profile). A flat delay plus backing off harder once
-              # the wall shows up beats hammering it at a fixed pace.
-              time.sleep(3)
-              if consecutive_bot_walls >= 3:
-                  print(f"3 consecutive bot-wall failures, pausing 60s before {v['source_ref']}")
-                  time.sleep(60)
-                  consecutive_bot_walls = 0
-
-              ref = v["source_ref"]
-              result = {"video_id": v["video_id"]}
-              try:
-                  out = subprocess.run(
-                      ["yt-dlp", "--dump-json", "--no-warnings",
-                       "--cookies-from-browser", f"chrome:{chrome_profile}",
-                       "--extractor-args", "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416",
-                       f"https://www.youtube.com/watch?v={ref}"],
-                      capture_output=True, text=True, timeout=60, check=True,
-                  )
-                  info = json.loads(out.stdout.splitlines()[-1])
-                  result["recorded_at"] = recorded_at_from_info(info)
-                  checked += 1
-                  consecutive_bot_walls = 0
-              except Exception as exc:
-                  detail = getattr(exc, "stderr", None) or str(exc)
-                  result["error"] = detail[-500:]
-                  failed += 1
-                  if "not a bot" in detail:
-                      consecutive_bot_walls += 1
-                  print(f"backfill probe failed for {ref}: {detail}")
-
-              resp = requests.post(
-                  f"{base}/api/runner/recorded-at-backfill-result",
-                  headers=headers, json=result, timeout=30,
-              )
-              resp.raise_for_status()
-              if resp.json().get("changed"):
-                  changed += 1
-                  print(f"corrected recorded_at for {ref}")
-
-          print(f"backfill done: checked={checked} changed={changed} failed={failed}")
           PY
