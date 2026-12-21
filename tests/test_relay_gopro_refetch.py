@@ -178,7 +178,7 @@ def test_ambiguous_mapping_falls_back(tmp_path):
 
 @pytest.mark.parametrize("name", ["GS010404.360", "1J5rJcbPh5Xx8allwUybS7EqlnM9aXFn7.360",
                                   "manual_upload_20260101_120000.mp4", "joined.mp4", "", None,
-                                  "GX010123.MOV"])
+                                  "GX010123.MOV", "GS010404.MP4", "gs010404.mp4"])
 def test_non_standard_files_never_use_gopro(tmp_path, name):
     g = FakeGoPro()
     f, s3 = refetcher(tmp_path, g, rows=(("m1", "abc123", "x", name),))
@@ -459,3 +459,21 @@ def test_lookup_is_read_only_and_missing_db(tmp_path):
     db = make_db(tmp_path, [("m1", "abc123", "x", "GX010123.MP4")])
     assert r.lookup_media_id(db, "abc123") == "m1"
     assert r.lookup_media_id(db, "") is None
+
+
+def test_youtube_success_resets_unfinished_try_counter(tmp_path):
+    tries = Tries()
+    tries.n["abc123"] = 2
+    f, _ = refetcher(tmp_path, FakeGoPro(), tries=tries.parts())
+    assert "too many" in go(f).reason
+    f.note_youtube_success("abc123")
+    assert "abc123" not in tries.n
+    assert go(f).ok  # GoPro is eligible again
+
+
+def test_preflight_warnings_are_plain_and_secret_free(tmp_path):
+    missing = r.preflight_warnings(str(tmp_path / "none.db"), which=lambda n: None)
+    assert len(missing) == 2 and all(w.startswith("::warning::") for w in missing)
+    assert not any("http" in w or "=" in w for w in missing)
+    db = make_db(tmp_path, [])
+    assert r.preflight_warnings(db, which=lambda n: "/usr/bin/ffprobe") == []

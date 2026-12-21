@@ -47,8 +47,8 @@ DURATION_TOLERANCE_S = 1.0
 MAX_UNFINISHED_TRIES = 2          # then YouTube for good (until a GoPro fetch succeeds)
 ATTEMPT_CAP_SECONDS = 45 * 60     # one GoPro attempt never holds the job longer
 # Only ordinary GoPro camera files: GX/GH/GP/GL + digits + .MP4. Excludes .360
-# (YouTube got the stitched output), manual/direct uploads, joined or trimmed files.
-STANDARD_FILENAME = re.compile(r"^G[A-Z0-9]{1,3}\d{4,}\.mp4$", re.IGNORECASE)
+# (YouTube got the stitched output; GS... is 360 footage), manual/direct uploads, joined or trimmed files.
+STANDARD_FILENAME = re.compile(r"^(?!GS)G[A-Z0-9]{1,3}\d{4,}\.mp4$", re.IGNORECASE)
 
 
 @dataclass
@@ -408,6 +408,14 @@ class GoProRefetcher:
             self._tries[2](youtube_id)  # success or a clean fallback: not an unfinished try
         return res
 
+    def note_youtube_success(self, youtube_id: str) -> None:
+        """A YouTube fetch worked: forget earlier unfinished GoPro tries (best effort)."""
+        if self._tries:
+            try:
+                self._tries[2](youtube_id)
+            except Exception:
+                pass
+
     def _attempt(self, media_id, storage_key, duration_ms, deadline) -> Result:
         state = {"url": None, "refreshes": 1, "size": 0}
 
@@ -454,6 +462,18 @@ class GoProRefetcher:
             return Result(False, scrub(str(exc)), defer=isinstance(exc, Deferred))
         except Exception as exc:
             return Result(False, f"GoPro fetch error: {_why(exc)}")
+
+
+def preflight_warnings(db_path: str, which=None) -> list[str]:
+    """GitHub ::warning:: lines for conditions that silently disable GoPro-first."""
+    import shutil
+    which = which or shutil.which
+    out = []
+    if not os.path.exists(db_path):
+        out.append("::warning::GoPro-first disabled: uploaded.db missing (checkout or load step failed); using YouTube only")
+    if not which("ffprobe"):
+        out.append("::warning::GoPro-first disabled: ffprobe not installed on the runner; using YouTube only")
+    return out
 
 
 class LinkExpired(Exception):

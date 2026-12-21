@@ -486,12 +486,14 @@ jobs:
               os.makedirs("logs", exist_ok=True)
               import relay_gopro_refetch as rgr
               rgr.install_sigterm_abort()  # job timeout/cancel aborts any open multipart
+              for line in rgr.preflight_warnings("uploaded.db"):
+                  print(line)
               gopro_fetcher = rgr.GoProRefetcher(
                   "uploaded.db", s3, bucket, rgr.RealGoPro(), job_deadline=JOB_END,
                   tries=(tries_get, tries_bump, tries_clear))
           except Exception as exc:
               # type only: messages can carry URLs
-              print(f"GoPro-first fetch unavailable ({type(exc).__name__}); using YouTube only")
+              print(f"::warning::GoPro-first fetch unavailable ({type(exc).__name__}); using YouTube only")
 
           consecutive_bot_walls = 0
           for i, f in enumerate(fetches):
@@ -548,6 +550,8 @@ jobs:
                       download(ref, local, "best")
                   s3.upload_file(local, bucket, key)
                   print(f"uploaded {ref} -> {key}")
+                  if gopro_fetcher is not None:
+                      gopro_fetcher.note_youtube_success(ref)
                   consecutive_bot_walls = 0
                   clear_failures(ref)
               except Exception as exc:
