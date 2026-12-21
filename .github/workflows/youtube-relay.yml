@@ -166,6 +166,7 @@ jobs:
 
       - name: One-off recorded_at backfill (manual, opt-in)
         if: github.event.inputs.run_recorded_at_backfill == 'true'
+        continue-on-error: true  # a backfill failure must not skip the master fetch
         env:
           RUNNER_API_KEY: ${{ secrets.RUNNER_API_KEY }}
         run: |
@@ -265,6 +266,9 @@ jobs:
         # the *latest* uploaded.db from main (youtube_id -> GoPro media_id),
         # taken fresh on every run. gopro_cookies.json is deliberately NOT
         # checked out: the login comes from the GOPRO_COOKIES secret only.
+        # continue-on-error: the YouTube path needs none of this, so a failed
+        # checkout or db load must still leave yt-dlp working.
+        continue-on-error: true
         uses: actions/checkout@v5
         with:
           fetch-depth: 1
@@ -276,10 +280,11 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Load latest uploaded.db from main
+        continue-on-error: true
         run: |
+          rm -f uploaded.db
           git -c protocol.version=2 fetch --depth 1 https://github.com/${{ github.repository }}.git main
-          git show FETCH_HEAD:uploaded.db > uploaded.db
-          mkdir -p logs
+          git show FETCH_HEAD:uploaded.db > uploaded.db.tmp && mv uploaded.db.tmp uploaded.db
           ls -l uploaded.db
 
       - name: Set up Python
@@ -435,7 +440,7 @@ jobs:
                    "--extractor-args", "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416",
                    "-o", local,
                    f"https://www.youtube.com/watch?v={ref}"],
-                  stderr=subprocess.PIPE, text=True, timeout=3600, check=True,
+                  stderr=subprocess.PIPE, text=True, timeout=ytdlp_timeout(), check=True,
               )
 
           # Same burst-limit issue as the probe loop above -- a cron
@@ -446,12 +451,47 @@ jobs:
           # GoPro cloud original first (same file that went to YouTube), see
           # relay_gopro_refetch.py. Any problem -> the unchanged yt-dlp path.
           logging.basicConfig(level=logging.INFO, format="%(message)s")
+          # Job clock: the job limit is 90 min and earlier steps used some. No
+          # new GoPro attempt or yt-dlp run is started that could not finish.
+          JOB_START = time.monotonic()
+          JOB_END = JOB_START + 80 * 60  # leaves slack inside the 90 min job limit
+
+          def ytdlp_timeout():
+              # normally the old 3600s; shorter when the job is nearly out of time
+              return int(min(3600, JOB_END - time.monotonic()))
+
+          def tries_key(ref):
+              return f"relay-gopro-tries/{ref}"
+
+          def tries_get(ref):
+              try:
+                  return int(s3.get_object(Bucket=bucket, Key=tries_key(ref))["Body"].read() or 0)
+              except Exception:
+                  return 0
+
+          def tries_bump(ref):
+              try:
+                  s3.put_object(Bucket=bucket, Key=tries_key(ref), Body=str(tries_get(ref) + 1).encode())
+              except Exception:
+                  pass
+
+          def tries_clear(ref):
+              try:
+                  s3.delete_object(Bucket=bucket, Key=tries_key(ref))
+              except Exception:
+                  pass
+
           gopro_fetcher = None
           try:
+              os.makedirs("logs", exist_ok=True)
               import relay_gopro_refetch as rgr
-              gopro_fetcher = rgr.GoProRefetcher("uploaded.db", s3, bucket, rgr.RealGoPro())
+              rgr.install_sigterm_abort()  # job timeout/cancel aborts any open multipart
+              gopro_fetcher = rgr.GoProRefetcher(
+                  "uploaded.db", s3, bucket, rgr.RealGoPro(), job_deadline=JOB_END,
+                  tries=(tries_get, tries_bump, tries_clear))
           except Exception as exc:
-              print(f"GoPro-first fetch unavailable ({type(exc).__name__}: {exc}); using YouTube only")
+              # type only: messages can carry URLs
+              print(f"GoPro-first fetch unavailable ({type(exc).__name__}); using YouTube only")
 
           consecutive_bot_walls = 0
           for i, f in enumerate(fetches):
@@ -466,14 +506,22 @@ jobs:
                   pass
 
               if gopro_fetcher is not None:
-                  res = gopro_fetcher.fetch(ref, key)
+                  res = gopro_fetcher.fetch(ref, key, f.get("duration_ms"))
                   if res.ok:
                       print(f"fetched {ref} from GoPro -> {key} ({res.bytes / 1e9:.1f} GB, no original.keep)")
                       clear_failures(ref)
                       continue
                   print(f"{ref}: GoPro not used ({res.reason})")
                   if res.defer:
-                      continue  # out of time budget: next run, no slow yt-dlp now
+                      # An attempt that could not finish counts towards the existing
+                      # failure alert; after 2 unfinished tries YouTube takes over.
+                      n = bump_failures(ref)
+                      if n == ALERT_AFTER or (n > ALERT_AFTER and n % REPEAT_EVERY == 0):
+                          alert(ref, n, "GoPro re-fetch did not finish in its time cap")
+
+              if ytdlp_timeout() < 600:
+                  print(f"{ref}: not enough job time left for yt-dlp; next run")
+                  continue
 
               if i > 0:
                   time.sleep(3)
