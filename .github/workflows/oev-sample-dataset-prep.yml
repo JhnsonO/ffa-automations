@@ -132,7 +132,10 @@ jobs:
           SPEC: ${{ inputs.debug_overlay }}
         run: |
           ID="${SPEC#still:}"; ID="${ID%%:*}"
-          python3 -u scripts/oev_still_objects.py "$ID" /tmp/still
+          case "$ID" in
+            frames*) python3 -u scripts/oev_check_frames.py "${ID#frames}" /tmp/still ;;
+            *) python3 -u scripts/oev_still_objects.py "$ID" /tmp/still ;;
+          esac
           mkdir -p out
           tar -C /tmp/still -cf /tmp/still.tar .
           openssl cms -encrypt -binary -stream -aes-256-cbc -outform DER -in /tmp/still.tar -out out/still.tar.cms oev/review/clips_cert.pem
