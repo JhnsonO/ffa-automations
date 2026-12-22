@@ -95,7 +95,7 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           RAW_PREFIX: ${{ inputs.debug_overlay }}
         run: |
-          export PREFIX="${RAW_PREFIX#proxy:}"
+          export PREFIX="${RAW_PREFIX#proxy:}"; export PREFIX="${PREFIX#moments:}"
           sudo apt-get install -y -qq ffmpeg >/dev/null
           pip install -q boto3 opencv-python-headless numpy
           python3 - <<'PY2'
@@ -113,8 +113,19 @@ jobs:
             ffmpeg -v error -y -i /tmp/$side.mp4 -an -vf scale=1280:-2 -c:v libx264 -preset veryfast -crf 26 -pix_fmt yuv420p -movflags +faststart out/proxy_$side.mp4
           done
           ls -la out
+      - name: Review-screen moment clips (oev#18 mockup, CPU only, encrypted artifact)
+        if: startsWith(inputs.debug_overlay, 'moments:')
+        env:
+          YOUTUBE_TOKEN: ${{ secrets.YOUTUBE_TOKEN }}
+          YOUTUBE_CREDENTIALS: ${{ secrets.YOUTUBE_CREDENTIALS }}
+        run: |
+          python3 -u scripts/oev_review_moment_clips.py --moments oev/review/s01_moments.json --out /tmp/clips
+          mkdir -p out
+          tar -C /tmp/clips -cf /tmp/clips.tar .
+          openssl cms -encrypt -binary -stream -aes-256-cbc -outform DER -in /tmp/clips.tar -out out/clips.tar.cms oev/review/clips_cert.pem
+          ls -la out
       - name: Render
-        if: ${{ !startsWith(inputs.debug_overlay, 'proxy:') }}
+        if: ${{ !startsWith(inputs.debug_overlay, 'proxy:') && !startsWith(inputs.debug_overlay, 'moments:') }}
         run: |
           mkdir -p out/stills
           python3 scripts/oev_debug_overlay.py --events oev/abc/debug/dev_s01_events.jsonl.gz \
@@ -126,7 +137,7 @@ jobs:
         with:
           name: oev006-debug-overlay
           path: out/
-          retention-days: 14
+          retention-days: ${{ startsWith(inputs.debug_overlay, 'moments:') && 1 || 14 }}
 
   prepare-sample-dataset:
     name: Generate 5x3 sample clips + manifest, upload to Drive
