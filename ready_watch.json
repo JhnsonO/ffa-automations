@@ -391,12 +391,19 @@
   "6b29aa68f7e7e68db67c13ec": {
    "created_at": "2026-12-21T22:38:32Z",
    "filename": "GX010568.MP4",
+   "first_ready_at": "2026-12-22T04:58:12Z",
+   "first_ready_size": 25105137720,
    "first_seen": "2026-12-21T23:50:13Z",
    "history": [
     {
      "ready_to_view": "transcoding",
      "size": 25105137720,
      "t": "2026-12-21T23:50:13Z"
+    },
+    {
+     "ready_to_view": "ready",
+     "size": 25105137720,
+     "t": "2026-12-22T04:58:12Z"
     }
    ]
   },
@@ -429,15 +436,22 @@
   "6b29af96805f406e80e8ba0e": {
    "created_at": "2026-12-21T23:00:38Z",
    "filename": "GX010292.MP4",
+   "first_ready_at": "2026-12-22T04:58:12Z",
+   "first_ready_size": 22604114064,
    "first_seen": "2026-12-21T23:50:13Z",
    "history": [
     {
      "ready_to_view": "uploading",
      "size": 0,
      "t": "2026-12-21T23:50:13Z"
+    },
+    {
+     "ready_to_view": "ready",
+     "size": 22604114064,
+     "t": "2026-12-22T04:58:12Z"
     }
    ]
   }
  },
- "updated": "2026-12-21T23:50:13Z"
+ "updated": "2026-12-22T04:58:12Z"
 }
