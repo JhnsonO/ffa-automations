@@ -95,7 +95,7 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           RAW_PREFIX: ${{ inputs.debug_overlay }}
         run: |
-          export PREFIX="${RAW_PREFIX#proxy:}"; export PREFIX="${PREFIX#moments:}"
+          export PREFIX="${RAW_PREFIX##*:}"
           sudo apt-get install -y -qq ffmpeg >/dev/null
           pip install -q boto3 opencv-python-headless numpy
           python3 - <<'PY2'
@@ -124,8 +124,21 @@ jobs:
           tar -C /tmp/clips -cf /tmp/clips.tar .
           openssl cms -encrypt -binary -stream -aes-256-cbc -outform DER -in /tmp/clips.tar -out out/clips.tar.cms oev/review/clips_cert.pem
           ls -la out
+      - name: Still-object check (oev#18, still:<events drive id>:<prefix>, CPU only, encrypted artifact)
+        if: startsWith(inputs.debug_overlay, 'still:')
+        env:
+          YOUTUBE_TOKEN: ${{ secrets.YOUTUBE_TOKEN }}
+          YOUTUBE_CREDENTIALS: ${{ secrets.YOUTUBE_CREDENTIALS }}
+          SPEC: ${{ inputs.debug_overlay }}
+        run: |
+          ID="${SPEC#still:}"; ID="${ID%%:*}"
+          python3 -u scripts/oev_still_objects.py "$ID" /tmp/still
+          mkdir -p out
+          tar -C /tmp/still -cf /tmp/still.tar .
+          openssl cms -encrypt -binary -stream -aes-256-cbc -outform DER -in /tmp/still.tar -out out/still.tar.cms oev/review/clips_cert.pem
+          ls -la out
       - name: Render
-        if: ${{ !startsWith(inputs.debug_overlay, 'proxy:') && !startsWith(inputs.debug_overlay, 'moments:') }}
+        if: ${{ !startsWith(inputs.debug_overlay, 'proxy:') && !startsWith(inputs.debug_overlay, 'moments:') && !startsWith(inputs.debug_overlay, 'still:') }}
         run: |
           mkdir -p out/stills
           python3 scripts/oev_debug_overlay.py --events oev/abc/debug/dev_s01_events.jsonl.gz \
@@ -137,7 +150,7 @@ jobs:
         with:
           name: oev006-debug-overlay
           path: out/
-          retention-days: ${{ startsWith(inputs.debug_overlay, 'moments:') && 1 || 14 }}
+          retention-days: ${{ (startsWith(inputs.debug_overlay, 'moments:') || startsWith(inputs.debug_overlay, 'still:')) && 1 || 14 }}
 
   prepare-sample-dataset:
     name: Generate 5x3 sample clips + manifest, upload to Drive
