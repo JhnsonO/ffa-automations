@@ -247,6 +247,7 @@ jobs:
           S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
           FFA_MEDIA_URL: ${{ vars.FFA_MEDIA_URL || 'https://app.officialffa.co.uk' }}
           FFA_INGEST_KEY: ${{ secrets.FFA_INGEST_KEY }}
+          RUNNER_API_KEY: ${{ secrets.RUNNER_API_KEY }}
         run: python3 gopro_uploader.py
 
       - name: Remove uploaded item from queue
