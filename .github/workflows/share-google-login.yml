@@ -1,0 +1,71 @@
+name: Share Google login with Railway
+
+# Copies the Google login the XbotGo jobs use to the same private R2 location
+# as the GoPro and YouTube logins, so the Railway XbotGo scanner can read the
+# Drive Inbox. Only the lasting part is copied, not the hourly access token.
+# Changes nothing in the scan or upload jobs. Runs on the Vultr machine, so it
+# uses no GitHub-hosted minutes.
+
+on:
+  workflow_run:
+    workflows: ["Refresh GoPro Cookies"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: share-google-login
+  cancel-in-progress: false
+
+jobs:
+  share:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: self-hosted
+    timeout-minutes: 5
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -U boto3
+
+      - name: Copy login to private storage
+        env:
+          YOUTUBE_TOKEN: ${{ secrets.YOUTUBE_TOKEN }}
+          YOUTUBE_CREDENTIALS: ${{ secrets.YOUTUBE_CREDENTIALS }}
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import boto3
+          from botocore.config import Config
+
+          app = json.loads(os.environ["YOUTUBE_CREDENTIALS"])["installed"]
+          login = {
+              "refresh_token": json.loads(os.environ["YOUTUBE_TOKEN"])["refresh_token"],
+              "client_id": app["client_id"],
+              "client_secret": app["client_secret"],
+              "token_uri": "https://oauth2.googleapis.com/token",
+          }
+          if not all(login.values()):
+              raise SystemExit("Google login is incomplete")
+          client = boto3.client(
+              "s3",
+              endpoint_url=os.environ["S3_ENDPOINT_URL"],
+              aws_access_key_id=os.environ["S3_ACCESS_KEY_ID"],
+              aws_secret_access_key=os.environ["S3_SECRET_ACCESS_KEY"],
+              region_name="auto",
+              config=Config(signature_version="s3v4"),
+          )
+          client.put_object(Bucket=os.environ["S3_BUCKET"], Key="secrets/google_drive_login.json",
+                            Body=json.dumps(login).encode(), ContentType="application/json")
+          print("shared the Google login")
+          PY
