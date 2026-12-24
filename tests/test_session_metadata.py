@@ -14,7 +14,7 @@ import gopro_uploader as u  # noqa: E402
 
 TUESDAY = "2026-10-13T18:00:00Z"
 MONDAY = "2026-10-12T18:00:00Z"
-TITLE_TUE = "Football Session in Leicester | Tuesday 13 Oct 2026 | FFA Leicester"
+TITLE_TUE = "Football Session in Leicester | Tuesday 13 Oct 2026 | FFA Leicester | 7pm"
 
 
 def test_title_is_camera_neutral():
@@ -24,9 +24,9 @@ def test_title_is_camera_neutral():
 
 def test_title_uses_london_date_not_utc():
     # 23:30Z on 12 Oct is 00:30 BST on 13 Oct
-    assert u.make_title("x", "2026-10-12T23:30:00Z") == TITLE_TUE
+    assert u.make_title("x", "2026-10-12T23:30:00Z") == TITLE_TUE.replace("7pm", "12:30am")
     # winter (GMT): no offset
-    assert u.make_title("x", "2026-12-01T20:00:00Z") == "Football Session in Leicester | Tuesday 1 Dec 2026 | FFA Leicester"
+    assert u.make_title("x", "2026-12-01T20:00:00Z") == "Football Session in Leicester | Tuesday 1 Dec 2026 | FFA Leicester | 8pm"
 
 
 def test_title_fallback_on_bad_date():
@@ -111,14 +111,15 @@ def test_dry_run_standard_and_pov_same_title_and_ffa_block_unchanged(harness):
     u.upload_item(con, None, None, pov, camera_label="Manual")
     assert len(uploads) == 2  # captured only; nothing real uploaded
     (t1, d1), (t2, d2) = uploads
-    assert t1 == t2 == TITLE_TUE
+    # GoPro stamps local time as UTC: 18:00 "Z" in October is 6pm in Leicester
+    assert t1 == t2 == TITLE_TUE.replace("7pm", "6pm")
     assert "Tuesday 13 Oct 2026" in d1 and "Tuesday 13 Oct 2026" in d2
 
     # FFA block: byte-for-byte what the unchanged f-string in upload_item() produces
     expected_block = (
         "\n\nFFA_MEDIA_ID:MEDIAID123abc\nFFA_FILENAME:GX010165.MP4\n"
         "FFA_CAPTURED_AT:2026-10-13T18:00:00Z\nFFA_CREATED_AT:2026-10-13T20:15:00Z\n"
-        "FFA_EFFECTIVE_AT:2026-10-13T18:00:00Z"
+        "FFA_EFFECTIVE_AT:2026-10-13T17:00:00Z"
     )
     assert d1.endswith(expected_block)
     assert d1[: -len(expected_block)] == u.make_description("GX010165.MP4", "2026-10-13T18:00:00Z")
@@ -149,3 +150,20 @@ def test_upload_saves_original_to_r2_and_not_to_drive(harness, monkeypatch, tmp_
     assert calls == [("r2", "FAKEYTID", True), ("app", "FAKEYTID")]
     assert u.already_uploaded(con, "MEDIAID123abc")
     assert not (tmp_path / ITEM["filename"]).exists()
+
+
+@pytest.mark.parametrize("utc,label", [
+    ("2026-12-21T18:10:09Z", "6pm"), ("2026-12-21T18:18:21Z", "6pm"),
+    ("2026-12-21T19:16:31Z", "7pm"), ("2026-12-19T09:28:38Z", "9:30am"),
+    ("2026-06-01T17:53:00Z", "7pm"),  # BST, camera on 7 minutes early
+    ("2026-12-21T12:05:00Z", "12pm"),
+])
+def test_title_carries_the_session_time(utc, label):
+    assert u.make_title("x", utc).endswith(f"| FFA Leicester | {label}")
+
+
+def test_no_time_in_title_when_filming_time_is_unknown(harness):
+    con, uploads = harness
+    wrong_clock = dict(ITEM, captured_at="2016-01-01T00:00:00Z")
+    u.upload_item(con, None, None, wrong_clock)
+    assert uploads[0][0] == "Football Session in Leicester | Tuesday 13 Oct 2026 | FFA Leicester"

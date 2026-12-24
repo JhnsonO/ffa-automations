@@ -6,7 +6,7 @@ import json
 import logging
 import os
 
-from ffa_notify import notify_uploaded, upload_source_to_r2
+from ffa_notify import notify_uploaded, session_time_label, upload_source_to_r2
 import re
 import shutil
 import sqlite3
@@ -885,12 +885,21 @@ def _session_day_and_date(captured_at):
         return None
 
 
-def make_title(filename, captured_at, camera_label=""):
+def make_title(filename, captured_at, camera_label="", time_known=True):
     # camera_label is intentionally ignored: titles are camera-neutral. POV/player
     # suffixes (e.g. " | POVCam: Amani") are added manually in YouTube Studio.
+    # The session time is how the app tells two sessions on one day apart. Left out
+    # when we only know when the file arrived, not when filming started.
     parts = _session_day_and_date(captured_at)
-    when = f"{parts[0]} {parts[1]}" if parts else captured_at[:10]
-    return f"Football Session in Leicester | {when} | FFA Leicester"
+    if not parts:
+        return f"Football Session in Leicester | {captured_at[:10]} | FFA Leicester"
+    if not time_known:
+        return f"Football Session in Leicester | {parts[0]} {parts[1]} | FFA Leicester"
+    started = datetime.fromisoformat(captured_at.replace("Z", "+00:00"))
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    time_label = session_time_label(started.astimezone(ZoneInfo("Europe/London")))
+    return f"Football Session in Leicester | {parts[0]} {parts[1]} | FFA Leicester | {time_label}"
 
 
 def make_description(filename, captured_at, camera_label=""):
@@ -951,11 +960,12 @@ def upload_item(con, yt, session, item, camera_label="", force=False):
         log.warning(f"Manual force upload enabled for {filename}; skipping DB/filename duplicate blockers")
     description = make_description(filename, upload_date, camera_label)
     description += f"\n\nFFA_MEDIA_ID:{media_id}\nFFA_FILENAME:{filename}\nFFA_CAPTURED_AT:{original_captured_at}\nFFA_CREATED_AT:{created_at}\nFFA_EFFECTIVE_AT:{upload_date}"
-    yt_id = upload_to_youtube(yt, dest, make_title(filename, upload_date, camera_label), description, gopro_filename=filename)
+    title = make_title(filename, upload_date, camera_label, time_known=not effective_reason)
+    yt_id = upload_to_youtube(yt, dest, title, description, gopro_filename=filename)
     if yt_id:
         mark_uploaded(con, media_id, filename, upload_date, yt_id)
         upload_source_to_r2(yt_id, dest)
-        notify_uploaded(yt_id, make_title(filename, upload_date, camera_label))
+        notify_uploaded(yt_id, title)
         dest.unlink(missing_ok=True)
         log.info(f"Done: {filename} Camera {camera_label or '-'} -> https://youtu.be/{yt_id}")
     else:
@@ -983,10 +993,11 @@ def run_direct_upload(con):
         return True
     description = make_description(filename, captured_at, "Manual")
     description += f"\n\nFFA_MEDIA_ID:{media_id}\nFFA_FILENAME:{filename}\nFFA_DIRECT_UPLOAD_URL:{DIRECT_UPLOAD_URL}"
-    yt_id = upload_to_youtube(yt, dest, make_title(filename, captured_at, "Manual"), description, gopro_filename=filename)
+    title = make_title(filename, captured_at, "Manual", time_known=False)
+    yt_id = upload_to_youtube(yt, dest, title, description, gopro_filename=filename)
     if yt_id:
         mark_uploaded(con, media_id, filename, captured_at, yt_id)
-        notify_uploaded(yt_id, make_title(filename, captured_at, "Manual"))
+        notify_uploaded(yt_id, title)
         dest.unlink(missing_ok=True)
         log.info(f"Manual upload done: {filename} -> https://youtu.be/{yt_id}")
     else:
