@@ -27,7 +27,7 @@ on:
   workflow_dispatch:
 
 env:
-  RAILWAY_URL: https://web-production-e9d28.up.railway.app
+  RAILWAY_URL: https://app.officialffa.co.uk
   FFA_CHANNEL_ID: UCSj-hQdqQ9La4FMM3HFqvXw
 
 jobs:
