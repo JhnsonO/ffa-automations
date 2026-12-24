@@ -5,5 +5,6 @@ COPY gopro_uploader.py ffa_notify.py ./
 COPY scripts/xbotgo_scanner.py scripts/xbotgo_sessions.py ./scripts/
 COPY railway_scanner ./railway_scanner
 ENV PYTHONUNBUFFERED=1
-# Two separate scans: one failing never stops the other.
-CMD ["sh", "-c", "python -m railway_scanner.shadow; python -m railway_scanner.xbotgo_shadow"]
+# Two separate scans: one failing never stops the other. The GoPro one is still
+# in test mode, so it is not given the GitHub token.
+CMD ["sh", "-c", "env -u GH_PAT python -m railway_scanner.shadow; python -m railway_scanner.xbotgo"]

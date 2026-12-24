@@ -1,6 +1,7 @@
-"""Railway XbotGo test scanner: the live scanner's decisions, and no way to upload."""
+"""XbotGo scanner on Railway: right clips, each session started once, test mode starts nothing."""
 import json
 import subprocess
+import urllib.error
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -11,7 +12,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts"), str(ROOT / "tests")]
 import xbotgo_scanner as live  # noqa: E402
-from railway_scanner import xbotgo_shadow as shadow  # noqa: E402
+from railway_scanner import xbotgo as shadow  # noqa: E402
 from test_xbotgo_sessions import FIRST, SECOND, WED  # noqa: E402
 
 NOW = datetime.now(timezone.utc)
@@ -48,7 +49,7 @@ def db(tmp_path, *uploads, clips=()):
 
 
 def fresh():
-    return {"started_at": (NOW - timedelta(hours=1)).isoformat(timespec="seconds"), "waiting": [], "records": {}}
+    return {"started_at": (NOW - timedelta(hours=1)).isoformat(timespec="seconds"), "waiting": [], "records": {}, "sent": {}}
 
 
 def age(state):
@@ -139,3 +140,115 @@ def test_share_job_copies_only_the_lasting_login(tmp_path):
     assert key == shadow.LOGIN_KEY
     assert set(login) == {"refresh_token", "client_id", "client_secret", "token_uri"}
     assert not any(s in r.stdout for s in ("LASTING", "HOURLY", "cs"))
+
+
+class Store:
+    def __init__(self):
+        self.saved = None
+
+    def put_object(self, Key, Body, **kw):
+        assert Key == shadow.STATE_KEY
+        self.saved = json.loads(Body)
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch):
+    """run(clips, minutes) = one real main() pass, that many minutes on."""
+    s3, started = Store(), []
+    clock = {"now": NOW}
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["now"]
+
+    monkeypatch.setattr(shadow, "datetime", Clock)
+    monkeypatch.setattr(live, "datetime", Clock)
+    monkeypatch.setenv("S3_BUCKET", "b")
+    monkeypatch.setenv("XBOTGO_LIVE", "1")
+    monkeypatch.setattr(shadow, "storage", lambda: s3)
+    monkeypatch.setattr(shadow, "read_json", lambda _, key: {"login": 1} if key == shadow.LOGIN_KEY else json.loads(json.dumps(s3.saved)))
+    record = {"db": db(tmp_path)}
+    monkeypatch.setattr(shadow, "upload_record", lambda: record["db"])
+
+    def start(key):
+        assert key in s3.saved["sent"], "must be saved as sent before it starts"
+        if run.refuse == key:
+            raise run.error
+        started.append(key)
+
+    monkeypatch.setattr(live, "dispatch_concat", start)
+
+    def run(clips, minutes=15):
+        clock["now"] += timedelta(minutes=minutes)
+        monkeypatch.setattr(shadow, "drive_service", lambda login: Drive(clips))
+        shadow.main()
+        return started
+
+    run.refuse, run.s3, run.record = None, s3, record
+    run.error = urllib.error.HTTPError("u", 403, "no", {}, None)
+    return run
+
+
+def test_live_starts_each_session_once(run):
+    assert run(WED) == []
+    for _ in range(3):
+        assert run(WED) == []  # 45 min: not quiet for an hour yet
+    assert run(WED) == [FIRST, SECOND]
+    for _ in range(7):  # a slow upload, clips still in the Inbox
+        assert run(WED) == [FIRST, SECOND]
+    assert run([]) == [FIRST, SECOND]
+
+
+def test_failed_upload_is_tried_again_after_the_hold(run):
+    for _ in range(20):
+        run(WED[:2])
+    assert run.s3.saved["sent"] and run(WED[:2]) [:2] == [FIRST, FIRST]
+    assert len(run(WED[:2], 0)) == 2
+
+
+def test_refused_start_retries_only_that_session(run):
+    run.refuse = SECOND
+    for _ in range(5):
+        run(WED)
+    assert run(WED, 0) == [FIRST] and SECOND not in run.s3.saved["sent"]
+    run.refuse = None
+    assert run(WED) == [FIRST, SECOND]
+    assert run(WED) == [FIRST, SECOND]
+
+
+@pytest.mark.parametrize("error", [TimeoutError("no answer"), urllib.error.HTTPError("u", 502, "bad", {}, None)])
+def test_unclear_answer_waits_instead_of_risking_two_uploads(run, error):
+    run.refuse, run.error = FIRST, error
+    for _ in range(5):
+        run(WED[:2])
+    run.refuse = None
+    for _ in range(7):
+        assert run(WED[:2]) == []
+    for _ in range(6):
+        run(WED[:2])
+    assert run(WED[:2]) == [FIRST]
+
+
+def test_test_mode_starts_nothing(run, monkeypatch):
+    monkeypatch.delenv("XBOTGO_LIVE")
+    for _ in range(8):
+        assert run(WED) == []
+    assert run.s3.saved["sent"] == {}
+
+
+def test_lost_save_stops_the_start(run, monkeypatch):
+    for _ in range(4):
+        run(WED)
+    good, run.s3.put_object = run.s3.put_object, lambda **k: (_ for _ in ()).throw(OSError("storage down"))
+    with pytest.raises(OSError):
+        run(WED)
+    run.s3.put_object = good
+    assert run(WED) == [FIRST, SECOND]
+
+
+def test_only_one_scanner_is_on_a_timer_and_gopro_gets_no_token():
+    wf = yaml.safe_load((ROOT / ".github/workflows/xbotgo-scanner.yml").read_text())
+    assert list(wf[True]) == ["workflow_dispatch"]
+    cmd = (ROOT / "railway_scanner/Dockerfile").read_text().splitlines()[-1]
+    assert "env -u GH_PAT python -m railway_scanner.shadow;" in cmd
