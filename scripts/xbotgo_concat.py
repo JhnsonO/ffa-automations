@@ -20,8 +20,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parent.parent))
-from ffa_notify import notify_uploaded, upload_source_to_r2  # noqa: E402
-from session_time import session_time_label  # noqa: E402
+from ffa_notify import notify_uploaded, session_time_label, upload_source_to_r2  # noqa: E402
 from xbotgo_sessions import (  # noqa: E402
     DRIVE_FIELDS, clip_start, duration_ms, group_sessions, is_session_key,
 )

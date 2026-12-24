@@ -6,8 +6,7 @@ import json
 import logging
 import os
 
-from ffa_notify import notify_uploaded, upload_source_to_r2
-from session_time import session_time_label
+from ffa_notify import notify_uploaded, session_time_label, upload_source_to_r2
 import re
 import shutil
 import sqlite3
