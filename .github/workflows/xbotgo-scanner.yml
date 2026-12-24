@@ -1,8 +1,8 @@
 name: XbotGo Scanner
 
 on:
-  schedule:
-    - cron: '0 * * * *'  # every hour
+  # No schedule: Railway scans every 15 min (railway_scanner/xbotgo.py). Both on
+  # a timer would each start an upload. Kept as a manual backup.
   workflow_dispatch:
 
 env:
