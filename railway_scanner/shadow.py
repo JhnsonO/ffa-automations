@@ -64,7 +64,7 @@ def scan(u, cookies, state, now):
         try:
             session = u.make_session(cookies)
             items = u.fetch_recent_media(session, con=con)
-            uploaded = dict(con.execute("SELECT media_id, uploaded_at FROM uploads"))
+            uploaded = {m: (f, t) for m, f, t in con.execute("SELECT media_id, filename, uploaded_at FROM uploads")}
             records = state["records"]
             # Files this scanner already called ready count as queued by it.
             mine = {m for m, r in records.items() if r.get("railway_ready_at")}
@@ -72,7 +72,7 @@ def scan(u, cookies, state, now):
                 items, state["tracker"], mine, lambda i: u.describe_media_filter(con, i), now)
         finally:
             con.close()
-    compare(records, ready, live_queue, uploaded, now)
+    compare(records, ready, live_queue, uploaded, now, state["started_at"])
     return notes
 
 
@@ -107,10 +107,10 @@ def main():
     cutoff = (now - timedelta(days=KEEP_DAYS)).isoformat()
     state["records"] = {
         m: r for m, r in state["records"].items()
-        if max(r.get("railway_ready_at", ""), r.get("live_queued_at", "")) >= cutoff
+        if max(r.get("railway_ready_at", ""), r.get("live_queued_at", ""), r.get("uploaded_at", "")) >= cutoff
     }
     for rec in state["records"].values():
-        print(f"COMPARE {rec['filename']}: {verdict(rec)} | railway {rec.get('railway_ready_at', '-')} | live {rec.get('live_queued_at', '-')}")
+        print(f"COMPARE {rec['filename']}: {verdict(rec)} | railway {rec.get('railway_ready_at', '-')} | live {rec.get('live_queued_at', '-')} | uploaded {rec.get('uploaded_at', '-')}")
     print(f"SUMMARY runs={state['runs']} missed={state['failed_runs']} files={len(state['records'])} (test mode, nothing uploaded)")
     s3.put_object(Bucket=os.environ["S3_BUCKET"], Key=STATE_KEY,
                   Body=json.dumps(state, indent=2).encode(), ContentType="application/json")

@@ -17,6 +17,7 @@ from railway_scanner.decide import compare, decide, verdict  # noqa: E402
 
 NOW = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
 GB = 1024 ** 3
+START = "2026-12-24T11:00:00+00:00"
 
 
 def item(mid, size, **kw):
@@ -83,12 +84,17 @@ def test_same_decisions_as_live_workflow(tmp_path):
 
 
 def test_compare_keeps_first_times_and_verdicts():
-    recs = compare({}, [item("a", 20 * GB)], [{"media_id": "b", "queued_at": "T1"}], {}, NOW)
-    recs = compare(recs, [item("a", 20 * GB)], [{"media_id": "a", "queued_at": "T2"}], {"b": "T3", "old": "T0"}, NOW + timedelta(hours=1))
+    recs = compare({}, [item("a", 20 * GB)], [{"media_id": "b", "queued_at": "T1"}], {}, NOW, START)
+    recs = compare(recs, [item("a", 20 * GB)], [{"media_id": "a", "queued_at": "T2"}], {
+        "b": ("b.MP4", "2026-12-24T12:30:00+00:00"),
+        "old": ("old.MP4", "2026-12-01T00:00:00+00:00"),
+        "blank": ("blank.MP4", None),
+        "missed": ("missed.MP4", "2026-12-24T12:40:00.5+00:00")}, NOW + timedelta(hours=1), START)
     assert recs["a"]["railway_ready_at"] == NOW.isoformat(timespec="seconds")
     assert verdict(recs["a"]) == "both"
     assert verdict(recs["b"]) == "live only so far"
-    assert "old" not in recs
+    assert "old" not in recs and "blank" not in recs
+    assert verdict(recs["missed"]) == "live only so far"
 
 
 def test_cannot_start_an_upload():
@@ -97,7 +103,7 @@ def test_cannot_start_an_upload():
         assert banned not in code
 
 
-def test_full_run_and_expired_login(monkeypatch, capsys):
+def test_full_run_and_expired_login(monkeypatch, capsys, tmp_path):
     import boto3
     import requests
     from moto import mock_aws
@@ -125,6 +131,17 @@ def test_full_run_and_expired_login(monkeypatch, capsys):
         shadow.main()
         st = load()
         assert list(st["records"]) == ["new1"] and st["failed_runs"] == 1 and st["runs"] == 3
+
+        import sqlite3
+        later = datetime.now(timezone.utc).isoformat()
+        db = tmp_path / "later.db"
+        db.write_bytes(real)
+        with sqlite3.connect(db) as con:
+            con.execute("INSERT INTO uploads (media_id, filename, uploaded_at) VALUES ('fast', 'FAST.MP4', ?)", (later,))
+        con.close()
+        monkeypatch.setattr(shadow, "fetch_repo", lambda n: b"[]" if n.endswith("json") else db.read_bytes())
+        shadow.main()
+        assert set(load()["records"]) == {"new1", "fast"}
 
         def expired(*a, **k):
             r = requests.Response()
