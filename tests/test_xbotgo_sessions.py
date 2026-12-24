@@ -85,6 +85,15 @@ def test_concat_picks_the_scanners_clips(tmp_path, monkeypatch):
     assert x.pick_clips(None, con, WED, "2026-12-23") == WED
 
 
+def test_redo_uses_clips_already_in_a_video(tmp_path, monkeypatch):
+    monkeypatch.setattr(x, "DB_PATH", tmp_path / "a.db")
+    con = x.init_db()
+    # uploaded without the 8:45 clip, then all three put back in Inbox
+    x.mark_uploaded(con, SECOND, "s", "YT", 2, [WED[2]["name"], WED[4]["name"]])
+    assert x.pick_clips(None, con, WED[2:], SECOND) == []
+    assert x.pick_clips(None, con, WED[2:], SECOND, redo=True) == WED[2:]
+
+
 def test_records_from_a_parallel_upload_are_kept(tmp_path, monkeypatch):
     monkeypatch.setattr(x, "DB_PATH", tmp_path / "a.db")
     con = x.init_db()

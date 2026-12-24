@@ -229,12 +229,13 @@ def filter_clips_by_prefix(all_clips, group_prefix):
     return matched
 
 
-def pick_clips(drive, con, all_clips, group_prefix):
+def pick_clips(drive, con, all_clips, group_prefix, redo=False):
     """The clips to join: the session's when given a session key, else every
-    clip from that day or hour."""
+    clip from that day or hour. Clips already in a video are skipped unless
+    redo (skip_duplicate=true), when they were put back on purpose."""
     if not is_session_key(group_prefix):
         return filter_clips_by_prefix(all_clips, group_prefix)
-    done = {row[0] for row in con.execute("SELECT name FROM uploaded_clips")}
+    done = set() if redo else {row[0] for row in con.execute("SELECT name FROM uploaded_clips")}
     waiting = [c for c in all_clips if c["name"] not in done]
     groups = group_sessions(waiting, lambda clip: duration_ms(drive, clip))
     log.info(f"Sessions in Inbox: { {k: len(v) for k, v in groups.items()} }")
@@ -475,7 +476,7 @@ def run():
 
     # List ALL clips in Inbox, then filter by prefix in Python
     all_clips = list_all_inbox_clips(drive, inbox_id)
-    clips = pick_clips(drive, con, all_clips, group_prefix)
+    clips = pick_clips(drive, con, all_clips, group_prefix, redo=skip_duplicate)
 
     if not clips:
         log.error(f"No clips found in Inbox matching prefix '{group_prefix}'")
