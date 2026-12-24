@@ -78,6 +78,14 @@ def test_double_session_noted_then_matches_the_live_upload(tmp_path):
     assert shadow.verdict(state["records"][SECOND]) == "both, DIFFERENT CLIPS"
 
 
+def test_first_decision_is_kept_when_more_clips_arrive(tmp_path):
+    state = fresh()
+    for clips in (WED[2:4], WED[2:4], WED[2:], WED[2:]):
+        shadow.scan(live, Drive(clips), state, db(tmp_path), NOW)
+        age(state)
+    assert len(state["records"][SECOND]["clips"]) == 2
+
+
 def test_live_scanner_is_left_as_it_was(tmp_path):
     before = {n: getattr(live, n) for n in ("dispatch_concat", "group_sessions", "get_drive_service",
                                             "find_or_create_folder", "get_xbotgo_root")}

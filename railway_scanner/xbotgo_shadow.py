@@ -90,9 +90,9 @@ def scan(scanner, drive, state, live_db, now):
 
     records = state["records"]
     for key in ready:
-        rec = records.setdefault(key, {"railway_ready_at": now.isoformat(timespec="seconds")})
-        if not rec.get("uploaded_at"):
-            rec["clips"] = [c["name"] for c in groups[key]]
+        rec = records.setdefault(key, {})
+        if "clips" not in rec:  # keep the first decision: that is what would have been uploaded
+            rec.update(railway_ready_at=now.isoformat(timespec="seconds"), clips=[c["name"] for c in groups[key]])
     for key, uploaded_at, count in uploads:
         if uploaded_at >= state["started_at"] and "_rerun" not in key:
             records.setdefault(key, {}).update(uploaded_at=uploaded_at, live_clips=count)
