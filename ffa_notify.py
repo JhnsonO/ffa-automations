@@ -1,12 +1,12 @@
 """Tell the FFA Media app a recording is on YouTube, the moment it is uploaded.
 
 Uploads go up unlisted. This lets the app take the video straight away, so
-Mercy can start clipping before it is public (the app publishes it later).
-Without this the app only finds a video once it is public.
+Mercy can start clipping before it is public (the app publishes it later, from
+its To publish page). Without this the app only finds a video once it is public.
 
-Needs FFA_MEDIA_URL (e.g. https://app.officialffa.co.uk) and FFA_INGEST_KEY
-(the same value as the app's FFA_INGEST_KEY). Best effort: never raises, and
-does nothing when either is missing.
+Uses RUNNER_API_KEY, the key the YouTube relay already shares with the app, or
+FFA_INGEST_KEY if that is set on both sides. FFA_MEDIA_URL can point it at
+another address. Best effort: never raises, and does nothing without a key.
 """
 
 import json
@@ -18,12 +18,31 @@ import urllib.request
 from pathlib import Path
 
 log = logging.getLogger("ffa_notify")
+APP_URL = "https://app.officialffa.co.uk"
+
+
+def _key_header():
+    ingest = (os.environ.get("FFA_INGEST_KEY") or "").strip()
+    if ingest:
+        return {"X-FFA-Ingest-Key": ingest}
+    runner = (os.environ.get("RUNNER_API_KEY") or "").strip()
+    return {"X-Runner-Key": runner} if runner else None
 
 
 def notify_uploaded(youtube_id, title="", privacy="unlisted"):
-    base = (os.environ.get("FFA_MEDIA_URL") or "").rstrip("/")
-    key = os.environ.get("FFA_INGEST_KEY") or ""
-    if not (base and key and youtube_id):
+    """True once the app has it. The upload is already done by now, so nothing here may
+    ever stop the uploader: any trouble is logged and answered with False."""
+    try:
+        return _notify(youtube_id, title, privacy)
+    except Exception as e:  # noqa: BLE001 - e.g. a malformed address or key
+        log.warning(f"FFA Media not told about {youtube_id}: {type(e).__name__}")
+        return False
+
+
+def _notify(youtube_id, title, privacy):
+    base = (os.environ.get("FFA_MEDIA_URL") or APP_URL).strip().rstrip("/")
+    key = _key_header()
+    if not (key and youtube_id):
         log.info("FFA Media: not configured - not telling the app")
         return False
     body = json.dumps({"youtube_id": youtube_id, "title": (title or "")[:200], "privacy": privacy})
@@ -31,7 +50,7 @@ def notify_uploaded(youtube_id, title="", privacy="unlisted"):
         f"{base}/api/youtube/uploaded",
         data=body.encode("utf-8"),
         method="POST",
-        headers={"Content-Type": "application/json", "X-FFA-Ingest-Key": key},
+        headers={"Content-Type": "application/json", **key},
     )
     for attempt in range(3):
         try:

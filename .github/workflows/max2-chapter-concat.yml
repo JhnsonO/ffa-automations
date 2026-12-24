@@ -99,4 +99,5 @@ jobs:
           ALERT_EMAIL_KEY: ${{ secrets.ALERT_EMAIL_KEY }}
           FFA_MEDIA_URL: ${{ vars.FFA_MEDIA_URL || 'https://app.officialffa.co.uk' }}
           FFA_INGEST_KEY: ${{ secrets.FFA_INGEST_KEY }}
+          RUNNER_API_KEY: ${{ secrets.RUNNER_API_KEY }}
         run: python3 scripts/max2_chapter_concat.py
