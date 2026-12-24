@@ -1,4 +1,6 @@
 name: Upload GoPro Session to YouTube
+# upload_fallback/watch.py reads this title. Keep the wording in step with it.
+run-name: "Upload ${{ inputs.media_id || inputs.gopro_filename || 'latest' }} on ${{ inputs.runner || 'github' }}"
 
 on:
   workflow_dispatch:
@@ -13,6 +15,19 @@ on:
         required: false
         default: ''
         type: string
+      runner:
+        description: 'Machine to use. The Railway watcher picks vultr by itself when GitHub never starts an upload'
+        required: false
+        default: 'github'
+        type: choice
+        options:
+          - github
+          - vultr
+      transfer_test:
+        description: 'Test only: move this media ID through the machine and delete it. Nothing goes to YouTube'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -24,19 +39,32 @@ concurrency:
 jobs:
 
   # ─────────────────────────────────────────────────────────────
-  # Upload — runs on GitHub-hosted ubuntu-latest runner.
+  # Upload — runs on GitHub-hosted ubuntu-latest runner by default, or
+  # on the Vultr machine when runner=vultr (automatic fallback).
   # Triggered by the scanner (one run per video) or manually.
   # ─────────────────────────────────────────────────────────────
   upload:
-    name: Upload GoPro Session (GitHub Runner)
-    runs-on: ubuntu-latest
+    name: Upload GoPro Session
+    runs-on: ${{ inputs.runner == 'vultr' && 'self-hosted' || 'ubuntu-latest' }}
     timeout-minutes: 360
+    env:
+      # Empty on GitHub's machines, where the uploader behaves as before.
+      GOPRO_DOWNLOAD_DIR: ${{ inputs.runner == 'vultr' && '/mnt/oevdata/gopro-upload' || '' }}
+      GOPRO_MIN_FREE_GB: ${{ inputs.runner == 'vultr' && '3' || '' }}
+      LOOKBACK_DAYS: ${{ inputs.runner == 'vultr' && '3' || '' }}
 
     steps:
+      - name: Prepare Vultr disk
+        if: inputs.runner == 'vultr'
+        run: |
+          mkdir -p "$GOPRO_DOWNLOAD_DIR"
+          rm -f "$GOPRO_DOWNLOAD_DIR"/*
+          df -h "$GOPRO_DOWNLOAD_DIR"
+
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: main
+          ref: ${{ inputs.transfer_test && github.ref || 'main' }}
           fetch-depth: 0
           persist-credentials: true
 
@@ -87,6 +115,21 @@ jobs:
           Path("gopro_cookies.json").write_text(cookies)
           print("GoPro cookies written from secret")
           PY
+
+      # The normal refresh job needs a GitHub machine, which is what is missing
+      # when this runs on Vultr, so renew an expired login right here.
+      - name: Renew GoPro login if expired (Vultr)
+        if: inputs.runner == 'vultr'
+        env:
+          GOPRO_EMAIL: ${{ secrets.GOPRO_EMAIL }}
+          GOPRO_PASSWORD: ${{ secrets.GOPRO_PASSWORD }}
+        run: |
+          check() { python3 -c 'import gopro_uploader as u; u.gopro_get(u.make_session(u.load_cookies_from_file()), "/media/search", params={"fields": "id", "per_page": 1, "page": 1, "type": "Video"})' >/dev/null 2>&1; }
+          if check; then echo "GoPro login is valid"; exit 0; fi
+          pip install playwright
+          playwright install chromium
+          python3 -c 'import sys, gopro_uploader as u; sys.exit(0 if u.refresh_cookies_via_playwright() else 1)'
+          check && echo "GoPro login renewed"
 
       - name: Validate GoPro cookies
         id: validate_cookies
@@ -171,8 +214,18 @@ jobs:
                   f.write("already_uploaded=false\n")
           PY
 
+      - name: Transfer test (nothing goes to YouTube)
+        if: inputs.transfer_test && steps.validate_cookies.outputs.cookies_valid == 'true'
+        env:
+          MEDIA_ID: ${{ inputs.media_id }}
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+        run: PYTHONPATH=. python3 scripts/vultr_transfer_test.py
+
       - name: Run uploader
-        if: steps.validate_cookies.outputs.cookies_valid == 'true' && steps.dedupe.outputs.already_uploaded != 'true'
+        if: inputs.transfer_test != true && steps.validate_cookies.outputs.cookies_valid == 'true' && steps.dedupe.outputs.already_uploaded != 'true'
         id: run_upload
         env:
           MEDIA_ID_OVERRIDE: ${{ github.event.inputs.media_id || '' }}
@@ -415,3 +468,10 @@ jobs:
 
           raise SystemExit("ERROR: could not commit uploaded.db after 5 attempts")
           PY
+
+      # Vultr keeps its disk between jobs, so leave no login files or video behind.
+      - name: Clean up Vultr
+        if: always() && inputs.runner == 'vultr'
+        run: |
+          rm -f gopro_cookies.json youtube_credentials.json youtube_token.json
+          rm -f /mnt/oevdata/gopro-upload/*

@@ -8,6 +8,7 @@ import os
 
 from ffa_notify import notify_uploaded, upload_source_to_r2
 import re
+import shutil
 import sqlite3
 import sys
 import time
@@ -30,7 +31,7 @@ LOG_PATH = BASE_DIR / "logs" / "uploader.log"
 CREDS_PATH = BASE_DIR / "youtube_credentials.json"
 TOKEN_PATH = BASE_DIR / "youtube_token.json"
 COOKIE_PATH = BASE_DIR / "gopro_cookies.json"
-DOWNLOAD_DIR = BASE_DIR / "downloads"
+DOWNLOAD_DIR = Path(os.environ.get("GOPRO_DOWNLOAD_DIR") or BASE_DIR / "downloads")
 DOWNLOAD_DIR.mkdir(exist_ok=True)
 LOG_PATH.parent.mkdir(exist_ok=True)
 
@@ -688,6 +689,17 @@ def get_concat_download_url(session, media_id, expected_size=0):
         return None
 
 
+def require_space(file_size):
+    """Vultr only: stop before a video could fill the disk its other jobs need.
+    Off unless GOPRO_MIN_FREE_GB is set, so GitHub's machines are unaffected."""
+    spare = os.environ.get("GOPRO_MIN_FREE_GB")
+    if not spare:
+        return
+    free = shutil.disk_usage(DOWNLOAD_DIR).free
+    if free < file_size + float(spare) * 1e9:
+        raise RuntimeError(f"Not enough disk: video is {file_size/1e9:.1f} GB, {free/1e9:.1f} GB free, must keep {spare} GB spare")
+
+
 def download_video(url, dest_path, max_retries=3):
     for attempt in range(1, max_retries + 1):
         if attempt > 1:
@@ -915,6 +927,7 @@ def upload_item(con, yt, session, item, camera_label="", force=False):
     if effective_reason:
         log.warning(f"Using corrected date for {filename}: {effective_reason}. original_captured_at={original_captured_at or '(none)'}, created_at={created_at or '(none)'}, upload_date={upload_date}")
 
+    require_space(file_size)
     dl_url = get_concat_download_url(session, media_id, expected_size=file_size)
     if not dl_url:
         log.warning(f"Skipping {filename} — no download URL")
