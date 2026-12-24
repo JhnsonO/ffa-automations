@@ -70,11 +70,13 @@ def decide(items, tracker, queued_ids, describe, now):
     return ready, tracker, notes
 
 
-def compare(records, ready, live_queue, uploaded, now):
+def compare(records, ready, live_queue, uploaded, now, started_at):
     """Fold one run into the side-by-side record {media_id: {...}}.
 
     Notes when this scanner first called a file ready, and when the live
-    GitHub scanner queued it or it was uploaded.
+    GitHub scanner queued it or it was uploaded. uploaded: {media_id:
+    (filename, uploaded_at)}. Uploads after started_at are recorded even if
+    their queue entry came and went between two runs.
     """
     stamp = now.isoformat(timespec="seconds")
     for item in ready:
@@ -83,9 +85,10 @@ def compare(records, ready, live_queue, uploaded, now):
     for q in live_queue:
         rec = records.setdefault(q["media_id"], {"filename": q.get("filename", "")})
         rec.setdefault("live_queued_at", q.get("queued_at") or stamp)
-    for mid, when in uploaded.items():
-        if mid in records:
-            records[mid].setdefault("uploaded_at", when)
+    for mid, (name, when) in uploaded.items():
+        when = when or ""
+        if mid in records or when > started_at:
+            records.setdefault(mid, {"filename": name or ""}).setdefault("uploaded_at", when)
     return records
 
 
