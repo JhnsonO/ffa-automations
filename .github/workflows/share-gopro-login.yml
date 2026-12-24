@@ -1,0 +1,63 @@
+name: Share GoPro login with Railway
+
+# After each successful cookie refresh, copies the GOPRO_COOKIES secret to the
+# same private R2 location the YouTube cookies already use, so the Railway
+# scanner can read it. Changes nothing in the refresh, scan or upload jobs.
+# Runs on the Vultr machine, so it uses no GitHub-hosted minutes.
+
+on:
+  workflow_run:
+    workflows: ["Refresh GoPro Cookies"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: share-gopro-login
+  cancel-in-progress: false
+
+jobs:
+  share:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: self-hosted
+    timeout-minutes: 5
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -U boto3
+
+      - name: Copy login to private storage
+        env:
+          GOPRO_COOKIES: ${{ secrets.GOPRO_COOKIES }}
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import boto3
+          from botocore.config import Config
+
+          cookies = json.loads(os.environ["GOPRO_COOKIES"])
+          if not cookies:
+              raise SystemExit("GOPRO_COOKIES is empty")
+          client = boto3.client(
+              "s3",
+              endpoint_url=os.environ["S3_ENDPOINT_URL"],
+              aws_access_key_id=os.environ["S3_ACCESS_KEY_ID"],
+              aws_secret_access_key=os.environ["S3_SECRET_ACCESS_KEY"],
+              region_name="auto",
+              config=Config(signature_version="s3v4"),
+          )
+          client.put_object(Bucket=os.environ["S3_BUCKET"], Key="secrets/gopro_cookies.json",
+                            Body=json.dumps(cookies).encode(), ContentType="application/json")
+          print(f"shared {len(cookies)} cookies")
+          PY
