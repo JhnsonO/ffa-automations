@@ -1,0 +1,37 @@
+name: One-off title fix
+on:
+  push:
+    branches: [oneoff/title-7pm]
+permissions: {}
+jobs:
+  fix:
+    runs-on: self-hosted
+    timeout-minutes: 5
+    steps:
+      - env:
+          YOUTUBE_TOKEN: ${{ secrets.YOUTUBE_TOKEN }}
+          YOUTUBE_CREDENTIALS: ${{ secrets.YOUTUBE_CREDENTIALS }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.error, urllib.parse, urllib.request as u
+          VID = "Hrao99qBgn0"
+          OLD = "Football Session in Leicester | Wednesday 23 Dec 2026 | FFA Leicester"
+          NEW = OLD + " | 7pm"
+          app = json.loads(os.environ["YOUTUBE_CREDENTIALS"])["installed"]
+          body = urllib.parse.urlencode({"client_id": app["client_id"], "client_secret": app["client_secret"],
+              "refresh_token": json.loads(os.environ["YOUTUBE_TOKEN"])["refresh_token"], "grant_type": "refresh_token"}).encode()
+          tok = json.loads(u.urlopen("https://oauth2.googleapis.com/token", body, timeout=30).read())
+          scopes = tok.get("scope", "").split()
+          print("ALLOWED:", [s.rsplit("/", 1)[-1] for s in scopes])
+          if not {"youtube", "youtube.force-ssl"} & {s.rsplit("/", 1)[-1] for s in scopes}:
+              print("RESULT: this login cannot edit titles; nothing changed"); raise SystemExit
+          H = {"Authorization": "Bearer " + tok["access_token"], "Content-Type": "application/json"}
+          API = "https://www.googleapis.com/youtube/v3/videos?part=snippet"
+          s = json.loads(u.urlopen(u.Request(API + "&id=" + VID, headers=H), timeout=30).read())["items"][0]["snippet"]
+          if s["title"] != OLD:
+              print("RESULT: title is not the expected one; nothing changed"); raise SystemExit
+          keep = {k: s[k] for k in ("description", "tags", "categoryId", "defaultLanguage", "defaultAudioLanguage") if k in s}
+          r = u.Request(API, json.dumps({"id": VID, "snippet": {**keep, "title": NEW}}).encode(), H, method="PUT")
+          out = json.loads(u.urlopen(r, timeout=30).read())["snippet"]
+          print("RESULT: changed to", out["title"], "| description kept:", out["description"] == s["description"], "| tags kept:", out.get("tags") == s.get("tags"))
+          PY
