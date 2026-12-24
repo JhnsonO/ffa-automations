@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-XbotGo Drive Scanner — groups clips by session prefix, checks stability,
+XbotGo Drive Scanner — groups clips into sessions (xbotgo_sessions.py), checks stability,
 dispatches xbotgo-concat.yml when a group is complete.
 """
 
@@ -16,6 +16,8 @@ from pathlib import Path
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
+
+from xbotgo_sessions import DRIVE_FIELDS, duration_ms, group_sessions
 
 BASE_DIR   = Path(__file__).parent.parent
 DB_PATH    = BASE_DIR / "xbotgo.db"
@@ -58,8 +60,18 @@ def init_db():
             file_count   INTEGER
         )
     """)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS uploaded_clips (
+            name        TEXT PRIMARY KEY,
+            session_key TEXT
+        )
+    """)
     con.commit()
     return con
+
+
+def uploaded_clip_names(con):
+    return {row[0] for row in con.execute("SELECT name FROM uploaded_clips")}
 
 
 def already_processed(con, group_prefix):
@@ -130,7 +142,7 @@ def list_inbox_clips(drive, inbox_id):
     results = []
     page_token = None
     while True:
-        params = dict(q=q, fields="nextPageToken,files(id,name)", pageSize=100)
+        params = dict(q=q, fields=DRIVE_FIELDS, pageSize=100)
         if page_token:
             params["pageToken"] = page_token
         res = drive.files().list(**params).execute()
@@ -139,20 +151,6 @@ def list_inbox_clips(drive, inbox_id):
         if not page_token:
             break
     return sorted(results, key=lambda f: f["name"])
-
-
-def extract_prefix(filename):
-    """
-    Extract YYYY-MM-DD-HH prefix from XbotGo filename.
-    e.g. 2026-06-19-18-13-01_1781953815548.mp4 -> 2026-06-19-18
-    """
-    try:
-        parts = filename.split("-")
-        if len(parts) >= 4:
-            return "-".join(parts[:4])
-    except Exception:
-        pass
-    return None
 
 
 # ── GitHub dispatch ───────────────────────────────────────────────────────────
@@ -186,22 +184,27 @@ def run():
     clips = list_inbox_clips(drive, inbox_id)
     log.info(f"Found {len(clips)} MP4(s) in Inbox")
 
-    # Group by session prefix
-    groups: dict[str, list] = {}
-    for clip in clips:
-        prefix = extract_prefix(clip["name"])
-        if prefix:
-            groups.setdefault(prefix, []).append(clip)
-        else:
-            log.warning(f"Could not extract prefix from filename: {clip['name']}")
+    # A clip already in a video can linger if its delete failed: never reuse it.
+    done = uploaded_clip_names(con)
+    waiting = [c for c in clips if c["name"] not in done]
+    groups = group_sessions(waiting, lambda clip: duration_ms(drive, clip))
+    grouped = {c["name"] for group in groups.values() for c in group}
+    for clip in waiting:
+        if clip["name"] not in grouped:
+            log.warning(f"Could not read a start time from filename: {clip['name']}")
+
+    # Uploads arrive in any order, so a session waits until its whole day is quiet.
+    day_counts: dict[str, int] = {}
+    for prefix, group_clips in groups.items():
+        day_counts[prefix[:10]] = day_counts.get(prefix[:10], 0) + len(group_clips)
 
     log.info(f"Groups found: {list(groups.keys())}")
 
     now = datetime.now(timezone.utc)
 
     for prefix, group_clips in groups.items():
-        count = len(group_clips)
-        log.info(f"Group {prefix}: {count} clip(s)")
+        count = day_counts[prefix[:10]]
+        log.info(f"Group {prefix}: {len(group_clips)} clip(s), {count} that day")
 
         # Skip if already processed/uploaded
         if already_processed(con, prefix):

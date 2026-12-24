@@ -2,7 +2,9 @@
 """
 XbotGo Concat + Upload
 - Downloads all clips for a group_prefix from Google Drive XbotGo/Inbox/
-- group_prefix can be YYYY-MM-DD (date) or YYYY-MM-DD-HH (hour) — both supported
+- group_prefix is a session key from the scanner (its first clip's start,
+  YYYY-MM-DD-HH-MM-SS). By hand it can also be YYYY-MM-DD or YYYY-MM-DD-HH,
+  which take every clip from that day or hour
 - Concatenates with FFmpeg (stream copy, no re-encode)
 - Uploads concatenated file to Google Drive XbotGo/Done/
 - Uploads to YouTube
@@ -19,6 +21,13 @@ import sys
 
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parent.parent))
 from ffa_notify import notify_uploaded, upload_source_to_r2  # noqa: E402
+from session_time import session_time_label  # noqa: E402
+from xbotgo_sessions import (  # noqa: E402
+    DRIVE_FIELDS, clip_start, duration_ms, group_sessions, is_session_key,
+)
+import base64
+import json
+import urllib.request
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -95,11 +104,64 @@ def init_db():
             file_count   INTEGER
         )
     """)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS uploaded_clips (
+            name        TEXT PRIMARY KEY,
+            session_key TEXT
+        )
+    """)
     con.commit()
     return con
 
 
-def mark_uploaded(con, group_prefix, filename, youtube_id, file_count):
+def merge_latest_db(con):
+    """Add rows saved to the repo since this job started. Two sessions from one
+    night upload side by side, and each saves the whole file at the end: without
+    this, the last to finish would wipe the other's record. Never raises."""
+    token, repo = os.environ.get("GH_PAT", ""), os.environ.get("REPO", "")
+    if not (token and repo):
+        return
+    latest = WORK_DIR / "latest_xbotgo.db"
+    try:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{repo}/contents/xbotgo.db",
+            headers={"Authorization": f"token {token}"},
+        )
+        with urllib.request.urlopen(req, timeout=30) as r:
+            latest.write_bytes(base64.b64decode(json.loads(r.read())["content"]))
+        merge_db_file(con, latest)
+    except Exception as e:  # noqa: BLE001
+        log.warning(f"Could not merge the latest xbotgo.db: {e}")
+    finally:
+        latest.unlink(missing_ok=True)
+
+
+def merge_db_file(con, path):
+    other = sqlite3.connect(path)
+    try:
+        tables = {r[0] for r in other.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table, marks in (("xbotgo_uploads", "?,?,?,?,?"), ("uploaded_clips", "?,?")):
+            if table in tables:
+                con.executemany(
+                    f"INSERT OR IGNORE INTO {table} VALUES ({marks})",
+                    other.execute(f"SELECT * FROM {table}").fetchall(),
+                )
+        if "scan_state" in tables:  # the scanner owns this one: take its copy
+            con.execute("DELETE FROM scan_state")
+            con.executemany(
+                "INSERT INTO scan_state VALUES (?,?,?)",
+                other.execute("SELECT * FROM scan_state").fetchall(),
+            )
+        con.commit()
+    finally:
+        other.close()
+
+
+def mark_uploaded(con, group_prefix, filename, youtube_id, file_count, clip_names=()):
+    con.executemany(
+        "INSERT OR REPLACE INTO uploaded_clips (name, session_key) VALUES (?,?)",
+        [(name, group_prefix) for name in clip_names],
+    )
     con.execute(
         "INSERT OR REPLACE INTO xbotgo_uploads (group_prefix, filename, youtube_id, uploaded_at, file_count) VALUES (?,?,?,?,?)",
         (group_prefix, filename, youtube_id, datetime.now(timezone.utc).isoformat(), file_count)
@@ -136,7 +198,7 @@ def list_all_inbox_clips(drive, inbox_id):
     results = []
     page_token = None
     while True:
-        params = dict(q=q, fields="nextPageToken,files(id,name,mimeType)", pageSize=100,
+        params = dict(q=q, fields=DRIVE_FIELDS, pageSize=100,
                       supportsAllDrives=True, includeItemsFromAllDrives=True)
         if page_token:
             params["pageToken"] = page_token
@@ -162,8 +224,22 @@ def filter_clips_by_prefix(all_clips, group_prefix):
       - YYYY-MM-DD-HH    -> matches only clips from that hour
     """
     matched = [c for c in all_clips if group_prefix in c["name"]]
+    # Playing order. By name, Drive's "Copy of ..." would jump ahead.
+    matched.sort(key=lambda c: (clip_start(c["name"]) or datetime.max, c["name"]))
     log.info(f"Prefix '{group_prefix}' matched {len(matched)}/{len(all_clips)} clips in Inbox")
     return matched
+
+
+def pick_clips(drive, con, all_clips, group_prefix):
+    """The clips to join: the session's when given a session key, else every
+    clip from that day or hour."""
+    if not is_session_key(group_prefix):
+        return filter_clips_by_prefix(all_clips, group_prefix)
+    done = {row[0] for row in con.execute("SELECT name FROM uploaded_clips")}
+    waiting = [c for c in all_clips if c["name"] not in done]
+    groups = group_sessions(waiting, lambda clip: duration_ms(drive, clip))
+    log.info(f"Sessions in Inbox: { {k: len(v) for k, v in groups.items()} }")
+    return groups.get(group_prefix, [])
 
 
 def download_clip(drive, file_id, dest_path):
@@ -228,8 +304,8 @@ def concatenate_clips(clip_paths, output_path):
 # ── Title / description ───────────────────────────────────────────────────────
 
 def parse_prefix_dt(group_prefix):
-    """Parse YYYY-MM-DD or YYYY-MM-DD-HH into a datetime."""
-    for fmt in ["%Y-%m-%d-%H", "%Y-%m-%d"]:
+    """Parse a session key, YYYY-MM-DD-HH or YYYY-MM-DD into a datetime."""
+    for fmt in ["%Y-%m-%d-%H-%M-%S", "%Y-%m-%d-%H", "%Y-%m-%d"]:
         try:
             return datetime.strptime(group_prefix, fmt)
         except ValueError:
@@ -245,11 +321,13 @@ def _day_and_date(group_prefix):
     return dt.strftime("%A"), f"{dt.day} {dt.strftime('%b %Y')}", dt.weekday() == 0
 
 
-def make_title(group_prefix):
+def make_title(group_prefix, clip_names=()):
     day_name, date_str, _ = _day_and_date(group_prefix)
     when = f"{day_name} {date_str}".strip()
-    # "XbotGo" stays on the end: the app reads it to name the camera.
-    return f"Football Session in Leicester | {when} | FFA Leicester | XbotGo"
+    starts = [s for s in map(clip_start, clip_names) if s]
+    time_part = f" | {session_time_label(min(starts))}" if starts else ""
+    # "FOLLOWcam" stays on the end: the app reads it to name the camera.
+    return f"Football Session in Leicester | {when} | FFA Leicester{time_part} | FOLLOWcam"
 
 
 def recorded_at_tags(clip_names):
@@ -398,7 +476,7 @@ def run():
 
     # List ALL clips in Inbox, then filter by prefix in Python
     all_clips = list_all_inbox_clips(drive, inbox_id)
-    clips = filter_clips_by_prefix(all_clips, group_prefix)
+    clips = pick_clips(drive, con, all_clips, group_prefix)
 
     if not clips:
         log.error(f"No clips found in Inbox matching prefix '{group_prefix}'")
@@ -442,7 +520,7 @@ def run():
         log.warning(f"Drive upload to Done/ failed: {e} — continuing to YouTube anyway")
 
     # Upload to YouTube
-    title       = make_title(group_prefix)
+    title       = make_title(group_prefix, [clip["name"] for clip in clips])
     description = make_description(group_prefix, [clip["name"] for clip in clips])
     yt_id = upload_to_youtube(yt, output_path, title, description)
     if yt_id:
@@ -460,7 +538,8 @@ def run():
         sys.exit(1)
 
     # Log to DB (uses db_key so duplicate re-runs don't overwrite the original record)
-    mark_uploaded(con, db_key, output_name, yt_id, len(clips))
+    mark_uploaded(con, db_key, output_name, yt_id, len(clips), [clip["name"] for clip in clips])
+    merge_latest_db(con)
     log.info(f"Logged to xbotgo.db: {db_key}")
 
     # Clean up source clips from Drive Inbox

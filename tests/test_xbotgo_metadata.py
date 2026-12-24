@@ -7,9 +7,10 @@ import xbotgo_concat as x  # noqa: E402
 
 
 def test_title_matches_gopro_wording():
-    assert x.make_title("2026-06-19-18") == (
-        "Football Session in Leicester | Friday 19 Jun 2026 | FFA Leicester | XbotGo"
+    assert x.make_title("2026-06-19-18", ["2026-06-19-18-13-01_1.mp4"]) == (
+        "Football Session in Leicester | Friday 19 Jun 2026 | FFA Leicester | 6pm | FOLLOWcam"
     )
+    assert x.make_title("2026-06-19").endswith("| FFA Leicester | FOLLOWcam")
 
 
 def test_description_carries_first_clip_start_in_utc():
