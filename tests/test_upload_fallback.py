@@ -1,6 +1,8 @@
 """Automatic Vultr fallback: moves only uploads GitHub never started."""
+import base64
 import io
 import json
+import sqlite3
 import sys
 import urllib.error
 from datetime import datetime, timedelta, timezone
@@ -90,7 +92,8 @@ def test_refusal_is_retried_logged_and_not_a_crash(monkeypatch, capsys):
 
 def test_workflow_matches_watcher():
     wf = yaml.safe_load((ROOT / ".github/workflows/gopro-upload.yml").read_text())
-    title = wf["run-name"].replace("${{ inputs.media_id || inputs.gopro_filename || 'latest' }}", "abc") \
+    assert w.parse({"display_title": "Transfer test abc on vultr"}) is None
+    title = wf["run-name"].replace("${{ inputs.transfer_test && 'Transfer test' || 'Upload' }}", "Upload").replace("${{ inputs.media_id || inputs.gopro_filename || 'latest' }}", "abc") \
         .replace("${{ inputs.runner || 'github' }}", "vultr")
     assert w.parse({"display_title": title}) == ("abc", "vultr")
     inputs = wf[True]["workflow_dispatch"]["inputs"]
@@ -107,6 +110,47 @@ def test_vultr_starts_clean_and_needs_history():
     guard = names.index("Require upload history (Vultr)")
     assert names.index("Load latest DB and queue from main") < guard < names.index("Run uploader")
     assert all(steps[i]["if"] == "inputs.runner == 'vultr'" for i in (0, guard))
+
+
+def db_commit_script():
+    steps = yaml.safe_load((ROOT / ".github/workflows/gopro-upload.yml").read_text())["jobs"]["upload"]["steps"]
+    text = next(s["run"] for s in steps if s["name"] == "Commit updated DB to main")
+    return text.split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+
+
+@pytest.mark.parametrize("refused", [set(), {"pat"}])
+def test_upload_record_survives_a_refused_token(tmp_path, monkeypatch, refused):
+    def make(path, ids):
+        con = sqlite3.connect(path)
+        con.execute("CREATE TABLE uploads (media_id TEXT PRIMARY KEY, youtube_id TEXT)")
+        con.execute("CREATE TABLE failed_uploads (media_id TEXT PRIMARY KEY, reason TEXT)")
+        con.executemany("INSERT INTO uploads VALUES (?, 'yt')", [(i,) for i in ids])
+        con.commit()
+        con.close()
+    make(tmp_path / "main.db", ["old", "other"])
+    make(tmp_path / "uploaded.db", ["old", "new"])
+    saved = {}
+
+    def fake(req):
+        token = req.get_header("Authorization").split()[1]
+        if token in refused:
+            raise urllib.error.HTTPError(req.full_url, 403, "no", {}, io.BytesIO(b"rate limit"))
+        if req.get_method() == "PUT":
+            saved.update(json.loads(req.data), by=token)
+            return io.BytesIO(b'{"commit": {"sha": "abc"}}')
+        body = base64.b64encode((tmp_path / "main.db").read_bytes()).decode()
+        return io.BytesIO(json.dumps({"sha": "s1", "content": body}).encode())
+    monkeypatch.setattr("urllib.request.urlopen", fake)
+    monkeypatch.chdir(tmp_path)
+    for k, v in {"GH_PAT": "pat", "JOB_TOKEN": "job", "REPO": "o/r"}.items():
+        monkeypatch.setenv(k, v)
+    with pytest.raises(SystemExit) as done:
+        exec(compile(db_commit_script(), "commit", "exec"), {"__name__": "x"})
+    assert not done.value.code
+    assert saved["by"] == ("job" if refused else "pat") and saved["sha"] == "s1"
+    (tmp_path / "result.db").write_bytes(base64.b64decode(saved["content"]))
+    con = sqlite3.connect(tmp_path / "result.db")
+    assert {r[0] for r in con.execute("SELECT media_id FROM uploads")} == {"old", "other", "new"}
 
 
 def test_space_check(monkeypatch):
