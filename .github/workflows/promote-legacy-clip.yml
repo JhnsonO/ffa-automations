@@ -18,7 +18,7 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 15
     env:
-      FFA_MEDIA_API: https://web-production-e9d28.up.railway.app
+      FFA_MEDIA_API: https://app.officialffa.co.uk
     steps:
       - uses: actions/checkout@v5
 

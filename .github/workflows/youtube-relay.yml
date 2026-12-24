@@ -33,7 +33,7 @@ on:
     - cron: '*/5 * * * *'
 
 env:
-  RAILWAY_URL: https://web-production-e9d28.up.railway.app
+  RAILWAY_URL: https://app.officialffa.co.uk
 
 jobs:
   # Probes (metadata, fast) and master fetches (can run for an hour) are
