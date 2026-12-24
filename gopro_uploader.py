@@ -943,7 +943,6 @@ def upload_item(con, yt, session, item, camera_label="", force=False):
         mark_uploaded(con, media_id, filename, upload_date, yt_id)
         upload_source_to_r2(yt_id, dest)
         notify_uploaded(yt_id, make_title(filename, upload_date, camera_label))
-        upload_source_to_drive(get_drive_service(), dest)
         dest.unlink(missing_ok=True)
         log.info(f"Done: {filename} Camera {camera_label or '-'} -> https://youtu.be/{yt_id}")
     else:
