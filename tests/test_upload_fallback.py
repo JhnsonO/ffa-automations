@@ -100,6 +100,15 @@ def test_workflow_matches_watcher():
     assert "inputs.transfer_test != true" in step["if"]
 
 
+def test_vultr_starts_clean_and_needs_history():
+    steps = yaml.safe_load((ROOT / ".github/workflows/gopro-upload.yml").read_text())["jobs"]["upload"]["steps"]
+    names = [s["name"] for s in steps]
+    assert names[0] == "Prepare Vultr disk" and "-delete" in steps[0]["run"]
+    guard = names.index("Require upload history (Vultr)")
+    assert names.index("Load latest DB and queue from main") < guard < names.index("Run uploader")
+    assert all(steps[i]["if"] == "inputs.runner == 'vultr'" for i in (0, guard))
+
+
 def test_space_check(monkeypatch):
     monkeypatch.setattr(u.shutil, "disk_usage", lambda p: SimpleNamespace(free=30e9))
     monkeypatch.delenv("GOPRO_MIN_FREE_GB", raising=False)

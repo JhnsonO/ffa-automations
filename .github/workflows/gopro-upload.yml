@@ -57,6 +57,8 @@ jobs:
       - name: Prepare Vultr disk
         if: inputs.runner == 'vultr'
         run: |
+          # Other jobs leave a partial checkout here, which hides uploaded.db.
+          find "$GITHUB_WORKSPACE" -mindepth 1 -delete
           mkdir -p "$GOPRO_DOWNLOAD_DIR"
           rm -f "$GOPRO_DOWNLOAD_DIR"/*
           df -h "$GOPRO_DOWNLOAD_DIR"
@@ -77,6 +79,11 @@ jobs:
           ls -lah uploaded.db
           echo "Queue:"
           cat upload_queue.json
+
+      - name: Require upload history (Vultr)
+        if: inputs.runner == 'vultr'
+        run: |
+          test -s uploaded.db || { echo "::error::uploaded.db is missing, refusing to risk a second upload"; exit 1; }
 
       - name: Set up Python
         uses: actions/setup-python@v6
