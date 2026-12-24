@@ -42,6 +42,7 @@ def acts(runs, jobs=IDLE):
     ([run(1, "Upload abc on github", 5, "completed", "success")], IDLE, []),
     ([run(1, "Upload abc on github", 5, "completed", "cancelled")], IDLE, []),        # person cancelled it
     ([run(1, "Upload latest on github", 60)], IDLE, []),
+    ([run(1, "Upload GX010001.MP4 on github", 60)], IDLE, []),                        # started by hand
     ([run(1, "Upload GoPro Session to YouTube", 60)], IDLE, []),                      # runs from before this change
     ([run(1, "Upload abc on github", 2000)], IDLE, []),
     # already moved: finish the cancel, never request a second Vultr run
@@ -61,7 +62,7 @@ def test_moves_before_cancelling(monkeypatch):
     def fake(path, method="GET", body=None):
         calls.append((method, path, body))
         if "workflows/gopro-upload.yml/runs" in path:
-            r = run(7, "Upload GX010001.MP4 on github", 0)
+            r = run(7, "Upload abc on github", 0)
             r["created_at"] = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
             return {"workflow_runs": [r]}
         return {"jobs": IDLE}
@@ -69,7 +70,7 @@ def test_moves_before_cancelling(monkeypatch):
     w.main()
     posts = [(p, b) for m, p, b in calls if m == "POST"]
     assert posts == [("/workflows/gopro-upload.yml/dispatches",
-                      {"ref": "main", "inputs": {"gopro_filename": "GX010001.MP4", "runner": "vultr"}}),
+                      {"ref": "main", "inputs": {"media_id": "abc", "runner": "vultr"}}),
                      ("/runs/7/cancel", None)]
 
 

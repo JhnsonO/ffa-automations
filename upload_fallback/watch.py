@@ -31,9 +31,13 @@ def when(value):
 
 
 def parse(run):
-    """(video, machine) from the run title, or None for runs to leave alone."""
+    """(video, machine) from the run title, or None for runs to leave alone.
+
+    Filename runs are started by hand and skip the already-uploaded check, so
+    moving one could upload it twice. Only media IDs are moved.
+    """
     m = TITLE.match(run.get("display_title") or "")
-    if not m or m.group(1) == "latest":
+    if not m or m.group(1) == "latest" or "." in m.group(1):
         return None
     return m.group(1), m.group(2)
 
@@ -106,9 +110,8 @@ def main():
             print(f"LATE: Vultr has not started {video} after 3 hours")
             continue
         if action == "move":
-            field = "gopro_filename" if "." in video else "media_id"
             call("/workflows/gopro-upload.yml/dispatches", "POST",
-                 {"ref": "main", "inputs": {field: video, "runner": "vultr"}})
+                 {"ref": "main", "inputs": {"media_id": video, "runner": "vultr"}})
             print(f"MOVED: {video} to Vultr, GitHub never started run {run['id']}")
         if run["status"] == "queued" and never_started(jobs_of(run)):
             call(f"/runs/{run['id']}/cancel", "POST")
