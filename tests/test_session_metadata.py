@@ -135,3 +135,17 @@ def test_direct_upload_block_untouched():
     src = Path(u.__file__).read_text(encoding="utf-8")
     assert 'description += f"\\n\\nFFA_MEDIA_ID:{media_id}\\nFFA_FILENAME:{filename}\\nFFA_CAPTURED_AT:{original_captured_at}\\nFFA_CREATED_AT:{created_at}\\nFFA_EFFECTIVE_AT:{upload_date}"' in src
     assert 'description += f"\\n\\nFFA_MEDIA_ID:{media_id}\\nFFA_FILENAME:{filename}\\nFFA_DIRECT_UPLOAD_URL:{DIRECT_UPLOAD_URL}"' in src
+
+
+def test_upload_saves_original_to_r2_and_not_to_drive(harness, monkeypatch, tmp_path):
+    con, uploads = harness
+    calls = []
+    monkeypatch.setattr(u, "upload_source_to_r2", lambda yt_id, path: calls.append(("r2", yt_id, Path(path).exists())))
+    monkeypatch.setattr(u, "notify_uploaded", lambda yt_id, title: calls.append(("app", yt_id)))
+    monkeypatch.setattr(u, "get_drive_service", lambda: calls.append(("drive",)))
+    monkeypatch.setattr(u, "upload_source_to_drive", lambda *a, **k: calls.append(("drive",)))
+    u.upload_item(con, None, None, dict(ITEM))
+    assert len(uploads) == 1
+    assert calls == [("r2", "FAKEYTID", True), ("app", "FAKEYTID")]
+    assert u.already_uploaded(con, "MEDIAID123abc")
+    assert not (tmp_path / ITEM["filename"]).exists()
