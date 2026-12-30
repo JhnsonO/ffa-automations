@@ -121,7 +121,7 @@ workflow does the rest.
 
 | Workflow | Trigger | Runner | Purpose |
 |----------|---------|--------|---------|
-| `gopro-scanner.yml` | Railway `gopro-scan-timer` dispatch at :07/:22/:37/:52 (primary clock) + GitHub cron :17/:47 (backup) + follow-up re-check + manual | Self-hosted if online, else GitHub | Detect complete sessions, queue them, dispatch uploaders. If a file is held back (still processing / size settling) it schedules its own follow-up scan for when the file should be ready, so it no longer waits on GitHub's unreliable cron |
+| `gopro-scanner.yml` | Manual backup only since 30 Dec 2026 (Railway scans) | Self-hosted if online, else GitHub | Detect complete sessions, queue them, dispatch uploaders. If a file is held back (still processing / size settling) it schedules its own follow-up scan for when the file should be ready, so it no longer waits on GitHub's unreliable cron |
 | `gopro-upload.yml` | Dispatched per video + manual | GitHub | Upload one standard `.MP4` session to YouTube |
 | `gopro360-upload.yml` | Dispatched per `.360` + manual | GitHub + Vast.ai | Stitch + upload one `.360` session |
 | `cookie-refresh.yml` | Daily 03:00 + on cookie failure | **Self-hosted VM** | Playwright login, refresh `GOPRO_COOKIES` secret |
