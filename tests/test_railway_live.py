@@ -1,5 +1,4 @@
 """Railway live GoPro scanner: queues and starts each video once."""
-import base64
 import io
 import json
 import sqlite3
@@ -21,23 +20,14 @@ GB = 1024 ** 3
 
 
 class Hub:
-    """Stands in for GitHub."""
+    """Stands in for GitHub. Reading and starting jobs only: writes fail."""
     def __init__(self, db):
-        self.db, self.queue, self.started, self.busy, self.refuse, self.clash = db, [], [], {}, None, 0
+        self.db, self.started, self.busy, self.refuse = db, [], {}, None
 
     def __call__(self, path, method="GET", body=None, accept=""):
-        if path.startswith("contents/uploaded.db"):
+        if path.startswith("contents/"):
+            assert method == "GET", "the scanner must not write to the repo"
             return self.db
-        if path.startswith("contents/upload_queue.json"):
-            if method == "PUT":
-                if self.clash:
-                    self.clash -= 1
-                    raise urllib.error.HTTPError(path, 409, "Conflict", {}, io.BytesIO())
-                self.queue = json.loads(base64.b64decode(body["content"]))
-                return b"{}"
-            if "raw" in accept:
-                return json.dumps(self.queue).encode()
-            return json.dumps({"sha": "s", "content": base64.b64encode(json.dumps(self.queue).encode()).decode()}).encode()
         workflow = path.split("/")[2]
         if method == "POST":
             if self.refuse:
@@ -90,7 +80,7 @@ def test_new_video_is_queued_and_started_once(world):
     found.append(media("a"))
     assert live.main() == 0
     assert live.main() == 0
-    assert [q["media_id"] for q in hub.queue] == ["a"]
+    assert [q["media_id"] for q in world[3]()["queue"]] == ["a"]
     assert hub.started == [("gopro-upload.yml", {"media_id": "a"})]
 
 
@@ -113,7 +103,7 @@ def test_uploaded_video_leaves_the_queue_and_is_never_restarted(world, monkeypat
     hub.db = db.read_bytes()
     age(store, 5)
     live.main()
-    assert hub.queue == [] and len(hub.started) == 1
+    assert world[3]()["queue"] == [] and len(hub.started) == 1
 
 
 def test_no_start_while_an_upload_is_waiting(world):
@@ -121,7 +111,7 @@ def test_no_start_while_an_upload_is_waiting(world):
     hub.busy["gopro-upload.yml"] = ["Upload a on github"]
     found.append(media("a"))
     live.main()
-    assert hub.started == [] and len(hub.queue) == 1
+    assert hub.started == [] and len(world[3]()["queue"]) == 1
 
 
 def test_unfinished_upload_is_retried_but_only_three_times(world):
@@ -149,14 +139,6 @@ def test_refused_start_is_tried_again_but_unclear_one_is_held(world):
     hub.refuse = None
     live.main()
     assert len(hub.started) == 1 and "b" in state()["sent"]
-
-
-def test_queue_clash_is_retried(world):
-    hub, _, found, _ = world
-    hub.clash = 2
-    found.append(media("a"))
-    live.main()
-    assert len(hub.queue) == 1 and len(hub.started) == 1
 
 
 def test_expired_login_starts_one_renewal(world, monkeypatch, capsys):

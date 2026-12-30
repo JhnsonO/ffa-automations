@@ -3,9 +3,10 @@
 LIVE only when GOPRO_LIVE=1. Otherwise it runs the test scan (shadow.py),
 which can start nothing.
 
-Live, it does what .github/workflows/gopro-scanner.yml did: add finished
-videos to upload_queue.json and start gopro-upload.yml on GitHub for each one.
-When the GoPro login has expired it starts cookie-refresh.yml, which shares the
+Live, it does what .github/workflows/gopro-scanner.yml did: queue finished
+videos and start gopro-upload.yml on GitHub for each one. The queue is kept in
+private storage, so the GitHub token only needs to read the repo and start
+jobs. When the GoPro login has expired it starts cookie-refresh.yml, which shares the
 new login back through private storage.
 
 Never two uploads of one video: nothing is started for a video that is in
@@ -14,7 +15,6 @@ storage BEFORE it is made, and gopro-upload.yml checks uploaded.db again.
 
 Do not also run the GitHub scanner on a timer.
 """
-import base64
 import json
 import os
 import tempfile
@@ -51,24 +51,6 @@ def repo_file(name):
     return api(f"contents/{name}?ref=main", accept="application/vnd.github.raw+json")
 
 
-def edit_queue(change, message):
-    """Apply change(queue) to upload_queue.json on main, re-reading on a clash."""
-    for attempt in range(5):
-        meta = get_json("contents/upload_queue.json?ref=main")
-        queue = json.loads(base64.b64decode(meta["content"]))
-        new = change(list(queue))
-        if new == queue:
-            return queue
-        try:
-            api("contents/upload_queue.json", "PUT", {
-                "message": message, "sha": meta["sha"], "branch": "main",
-                "content": base64.b64encode(json.dumps(new, indent=2).encode()).decode()})
-            return new
-        except urllib.error.HTTPError as e:
-            if e.code not in (409, 422) or attempt == 4:
-                raise
-
-
 def busy(workflow):
     """Titles of runs of a workflow that are waiting or running."""
     runs = get_json(f"actions/workflows/{workflow}/runs?per_page=100")["workflow_runs"]
@@ -102,7 +84,7 @@ def start_queued(queue, state, save, now, blocked):
         sent = state["sent"].get(mid)
         if sent and (now - datetime.fromisoformat(sent["at"]) < RETRY_AFTER or sent["count"] >= MAX_STARTS):
             continue
-        if item.get("fail_count", 0) >= MAX_STARTS or blocked(mid):
+        if blocked(mid):
             continue
         if uploading(item):
             print(f"GOPRO WAIT: {name} already has an upload waiting or running")
@@ -140,36 +122,28 @@ def scan(u, cookies, state, save, now):
         u.DB_PATH.write_bytes(repo_file("uploaded.db"))
         con = u.init_db()
         try:
-            queue = json.loads(repo_file("upload_queue.json"))
+            done = {row[0] for row in con.execute("SELECT media_id FROM uploads")}
+            cutoff = (now - timedelta(days=shadow.KEEP_DAYS)).isoformat()
+            queue = [q for q in state["queue"] if q["media_id"] not in done and q["queued_at"] >= cutoff]
             items = u.fetch_recent_media(u.make_session(cookies), con=con)
             ready, state["tracker"], notes = decide(
                 items, state["tracker"], {q["media_id"] for q in queue},
                 lambda i: u.describe_media_filter(con, i), now)
             for kind, name, why in notes:
                 print(f"GOPRO {kind.upper()}: {name} - {why}")
-            done = {row[0] for row in con.execute("SELECT media_id FROM uploads")}
-            new = [{"media_id": i["id"], "filename": i.get("filename", ""),
-                    "file_size": int(i.get("file_size", 0) or 0), "captured_at": i.get("captured_at", ""),
-                    "queued_at": now.isoformat(), "fail_count": 0} for i in ready]
-
-            def change(current):
-                kept = [q for q in current if q["media_id"] not in done]
-                have = {q["media_id"] for q in kept}
-                return kept + [n for n in new if n["media_id"] not in have]
-
-            queue = edit_queue(change, "chore: update upload_queue.json [skip ci]")
+            queue += [{"media_id": i["id"], "filename": i.get("filename", ""),
+                       "captured_at": i.get("captured_at", ""),
+                       "queued_at": now.isoformat(timespec="seconds")} for i in ready]
+            state["queue"] = queue
             start_queued(queue, state, save, now, lambda mid: u.recently_failed(con, mid))
         finally:
             con.close()
 
 
 def check_access():
-    """Prove the token can do both writes. Changes nothing that matters."""
-    meta = get_json("contents/upload_queue.json?ref=main")
-    api("contents/upload_queue.json", "PUT", {
-        "message": "chore: check scanner access [skip ci]", "sha": meta["sha"],
-        "branch": "main", "content": meta["content"].replace("\n", "")})
-    print("GOPRO ACCESS: can write the queue")
+    """Prove the token can read the repo and start jobs (a login renewal)."""
+    repo_file("uploaded.db")
+    print("GOPRO ACCESS: can read the repo")
     dispatch("cookie-refresh.yml", {"run_cookie_refresh": "true"})
     print("GOPRO ACCESS: can start jobs")
 
@@ -187,7 +161,7 @@ def main():
     now = datetime.now(timezone.utc)
     s3 = shadow.storage()
     state = shadow.read_json(s3, STATE_KEY) or {}
-    for key, empty in (("tracker", {}), ("sent", {}), ("runs", 0), ("failed_runs", 0)):
+    for key, empty in (("tracker", {}), ("queue", []), ("sent", {}), ("runs", 0), ("failed_runs", 0)):
         state.setdefault(key, empty)
     state.setdefault("live_since", now.isoformat(timespec="seconds"))
     state["runs"] += 1
