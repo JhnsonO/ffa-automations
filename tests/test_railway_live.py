@@ -1,6 +1,8 @@
 """Railway live GoPro scanner: queues and starts each video once."""
 import io
 import json
+import os
+import subprocess
 import sqlite3
 import sys
 import urllib.error
@@ -171,3 +173,19 @@ def test_github_side_cannot_start_a_second_scanner():
     wf = yaml.safe_load((ROOT / ".github/workflows/gopro-scanner.yml").read_text())
     assert list(wf[True]) == ["workflow_dispatch"]
     assert "workflows/gopro-scanner.yml" not in (ROOT / ".github/workflows/cookie-refresh.yml").read_text()
+
+
+def test_login_share_step_needs_nothing_from_the_repo(tmp_path):
+    wf = yaml.safe_load((ROOT / ".github/workflows/cookie-refresh.yml").read_text())
+    run = next(s["run"] for s in wf["jobs"]["cookie-refresh"]["steps"] if s.get("name") == "Share login with Railway")
+    script = run.split("<<'PY'\n")[1].split("\nPY")[0]
+    (tmp_path / "gopro_cookies.json").write_text('{"gp_access_token":"SECRETVALUE"}')
+    (tmp_path / "boto3.py").write_text(
+        "class C:\n    def put_object(self, **k): open('sent', 'w').write(k['Key'])\n"
+        "def client(*a, **k): return C()\n")
+    env = {**os.environ, "PYTHONPATH": str(tmp_path), "S3_BUCKET": "b", "S3_ENDPOINT_URL": "u",
+           "S3_ACCESS_KEY_ID": "i", "S3_SECRET_ACCESS_KEY": "s"}
+    out = subprocess.run([sys.executable, "-c", script], cwd=tmp_path, env=env, check=True,
+                         capture_output=True, text=True)
+    assert (tmp_path / "sent").read_text() == shadow.COOKIE_KEY
+    assert "SECRETVALUE" not in out.stdout
