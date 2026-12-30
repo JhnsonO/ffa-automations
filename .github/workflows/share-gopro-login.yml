@@ -1,15 +1,9 @@
 name: Share GoPro login with Railway
 
-# After each successful cookie refresh, copies the GOPRO_COOKIES secret to the
-# same private R2 location the YouTube cookies already use, so the Railway
-# scanner can read it. Changes nothing in the refresh, scan or upload jobs.
-# Runs on the Vultr machine, so it uses no GitHub-hosted minutes.
+# Manual backup only: cookie-refresh.yml now shares the login itself. Copies the
+# GOPRO_COOKIES secret to the private R2 location the Railway scanner reads.
 
 on:
-  workflow_run:
-    workflows: ["Refresh GoPro Cookies"]
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
 
 permissions: {}
@@ -20,7 +14,6 @@ concurrency:
 
 jobs:
   share:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
