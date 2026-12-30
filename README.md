@@ -14,6 +14,8 @@ There are three independent pipelines, all driven by GitHub Actions:
 
 ---
 
+> **30 Dec 2026:** the GoPro scan runs on Railway (`railway_scanner/live.py`). `gopro-scanner.yml` is a manual backup.
+
 ## 1. How the upload pipeline works (the core loop)
 
 ```

@@ -1,11 +1,9 @@
 name: GoPro Cloud Scanner
 
 on:
-  schedule:
-    # GitHub drops many top-of-the-hour scheduled runs (median real gap was
-    # ~7.7h on '0 * * * *'), so run off-peak twice an hour. Files seen while
-    # still processing also get a targeted re-check (see recheck job below).
-    - cron: '17,47 * * * *'
+  # No schedule: Railway scans every 15 min (railway_scanner/live.py). Kept as
+  # the manual backup. To switch back: unset GOPRO_LIVE on Railway, then restore
+  # the schedule and cookie-refresh.yml's re-trigger step from git history.
   workflow_dispatch:
     inputs:
       days:

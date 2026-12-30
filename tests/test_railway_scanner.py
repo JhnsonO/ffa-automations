@@ -99,8 +99,8 @@ def test_compare_keeps_first_times_and_verdicts():
 
 def test_cannot_start_an_upload():
     code = "".join(p.read_text()
-                   # xbotgo.py is live and starts uploads on purpose: see test_railway_xbotgo.py
-                   for p in (ROOT / "railway_scanner").glob("*.py") if p.name != "xbotgo.py")
+                   # live.py and xbotgo.py start uploads on purpose: they have their own tests
+                   for p in (ROOT / "railway_scanner").glob("*.py") if p.name not in ("live.py", "xbotgo.py"))
     for banned in ("dispatches", "GH_PAT", "GH_TOKEN", "api.github.com", "upload_to_youtube", "playwright"):
         assert banned not in code
 

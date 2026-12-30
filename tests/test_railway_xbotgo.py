@@ -247,8 +247,8 @@ def test_lost_save_stops_the_start(run, monkeypatch):
     assert run(WED) == [FIRST, SECOND]
 
 
-def test_only_one_scanner_is_on_a_timer_and_gopro_gets_no_token():
+def test_only_one_scanner_is_on_a_timer_and_both_scans_always_run():
     wf = yaml.safe_load((ROOT / ".github/workflows/xbotgo-scanner.yml").read_text())
     assert list(wf[True]) == ["workflow_dispatch"]
     cmd = (ROOT / "railway_scanner/Dockerfile").read_text().splitlines()[-1]
-    assert "env -u GH_PAT python -m railway_scanner.shadow;" in cmd
+    assert "python -m railway_scanner.live; g=$?; python -m railway_scanner.xbotgo" in cmd
