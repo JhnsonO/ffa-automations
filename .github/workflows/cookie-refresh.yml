@@ -164,6 +164,28 @@ jobs:
           PY
 
 
+      # Railway scans with this copy. Done here so it works on either machine.
+      - name: Share login with Railway
+        env:
+          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+        run: |
+          pip install boto3
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from railway_scanner.shadow import COOKIE_KEY, storage
+
+          cookies = json.loads(Path("gopro_cookies.json").read_text())
+          if not cookies:
+              raise SystemExit("No login to share")
+          storage().put_object(Bucket=os.environ["S3_BUCKET"], Key=COOKIE_KEY,
+                               Body=json.dumps(cookies).encode(), ContentType="application/json")
+          print(f"shared {len(cookies)} cookies")
+          PY
+
       - name: Refresh YouTube token headlessly
         env:
           YOUTUBE_TOKEN: ${{ secrets.YOUTUBE_TOKEN }}
@@ -223,28 +245,6 @@ jobs:
           ))
           print("YOUTUBE_TOKEN secret updated")
           PYEOF
-
-      # Railway scans with this copy. Done here so it works on either machine.
-      - name: Share login with Railway
-        env:
-          S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
-          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
-          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
-          S3_BUCKET: ${{ secrets.S3_BUCKET }}
-        run: |
-          pip install boto3
-          python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-          from railway_scanner.shadow import COOKIE_KEY, storage
-
-          cookies = json.loads(Path("gopro_cookies.json").read_text())
-          if not cookies:
-              raise SystemExit("No login to share")
-          storage().put_object(Bucket=os.environ["S3_BUCKET"], Key=COOKIE_KEY,
-                               Body=json.dumps(cookies).encode(), ContentType="application/json")
-          print(f"shared {len(cookies)} cookies")
-          PY
 
       - name: Upload login failure screenshots
         if: failure()
